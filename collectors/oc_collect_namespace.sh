@@ -19,16 +19,20 @@ Description:
     - jobs
     - replicasets
     - hpa
+    - X.509 certificate metadata from Secrets, ConfigMaps, and Routes
 
   Main output:
     - <namespace>/apps/<app>/pod-logs/<pod>.log
     - <namespace>/apps/<app>/<resource-type>/<item-name>.yaml
     - <namespace>/apps/__no_app__/... (items without an application label)
     - <namespace>/resources/<resource-type>/<item-name>.yaml
+    - <namespace>/resources/certificates/run-<unique-id>/...
 
 Requirements:
   - oc installed
   - authenticated cluster session (oc whoami)
+  - jq, openssl, and base64
+  - read access to Secrets, ConfigMaps, and Routes
 EOF
 }
 
@@ -500,7 +504,7 @@ collect_pod_logs_grouped_by_app() {
   local total_pods=${#pods[@]}
   if (( total_pods == 0 )); then
     log "No pods found for namespace: $namespace"
-    emit_collection_progress 100
+    emit_collection_progress 95
     return
   fi
 
@@ -521,10 +525,10 @@ collect_pod_logs_grouped_by_app() {
     oc logs "$pod" -n "$namespace" --all-containers --tail="$tail_lines" >"$pod_log" 2>&1 || true
 
     show_progress "Collecting pod logs" "$((index + 1))" "$total_pods"
-    emit_collection_progress "$(( 75 + (index + 1) * 25 / total_pods ))"
+    emit_collection_progress "$(( 75 + (index + 1) * 20 / total_pods ))"
   done
   clear_progress_line
-  emit_collection_progress 100
+  emit_collection_progress 95
 }
 
 main() {
@@ -533,6 +537,9 @@ main() {
   local requested_output_dir=""
   local tail_lines="300"
   local fixed_output_dir="/app/data/assessment"
+  local script_dir
+  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  local certificate_script="$script_dir/oc_collect_certificates.sh"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -564,6 +571,10 @@ main() {
 
   command -v oc >/dev/null 2>&1 || fail "Command 'oc' not found"
   oc whoami >/dev/null 2>&1 || fail "No authenticated OpenShift session. Run: oc login"
+  [[ -f "$certificate_script" ]] || fail "Certificate collection script not found: $certificate_script"
+  for dependency in jq openssl base64; do
+    command -v "$dependency" >/dev/null 2>&1 || fail "Command '$dependency' not found"
+  done
 
   output_dir="$fixed_output_dir"
 
@@ -575,10 +586,10 @@ main() {
   mkdir -p "$ns_dir"
 
   log "Starting simplified collection for namespace=$namespace"
-  log "Step 1/3: collecting namespace resources"
+  log "Step 1/4: collecting namespace resources"
   collect_additional_namespace_resources "$namespace" "$ns_dir"
 
-  log "Step 2/3: collecting core resource manifests"
+  log "Step 2/4: collecting core resource manifests"
   local core_resource_kinds=(
     deployment deploymentconfig statefulset configmap route
     service job replicaset hpa
@@ -588,8 +599,13 @@ main() {
     emit_collection_progress "$(( 30 + (index + 1) * 45 / ${#core_resource_kinds[@]} ))"
   done
 
-  log "Step 3/3: collecting application pod logs"
+  log "Step 3/4: collecting application pod logs"
   collect_pod_logs_grouped_by_app "$namespace" "$ns_dir" "$tail_lines"
+
+  log "Step 4/4: collecting certificate metadata"
+  finish_status_line
+  bash "$certificate_script" -n "$namespace" -o "$output_dir"
+  emit_collection_progress 100
 
   log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
   finish_status_line

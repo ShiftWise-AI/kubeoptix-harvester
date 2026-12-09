@@ -47,6 +47,9 @@ ENV PATH=/app/.venv/bin:$PATH
 
 RUN dnf update -y \
     && dnf install -y \
+    coreutils-single \
+    jq \
+    openssl \
     python3 \
     python3-pip \
     && dnf clean all \

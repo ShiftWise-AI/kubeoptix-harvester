@@ -11,6 +11,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Collects worker node manifests from the cluster.
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
+- Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
 - Removes common secret and sensitive data patterns from collected files.
 - Exposes a REST API for starting and monitoring collection runs.
 - Deploys on OpenShift through the included Helm chart.
@@ -20,8 +21,10 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - `oc` with a valid login to the target OpenShift cluster.
 - `python3` 3.9 or later.
 - `bash` with standard shell utilities.
+- `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata.
 - `helm` for chart installation and upgrades.
-- Access to read namespace and workload objects in the target cluster.
+- Access to read namespace and workload objects, including Secrets, ConfigMaps,
+  and Routes in each selected namespace.
 - Optional: Docker or Podman for building the image from the `Containerfile`.
 
 ## Technologies
@@ -47,6 +50,7 @@ kubeoptix-harvester/
 │   └── api.py                     # FastAPI service and collection endpoints
 ├── collectors/
 │   ├── oc_collect_all_namespaces.sh
+│   ├── oc_collect_certificates.sh
 │   ├── oc_collect_namespace.sh
 │   ├── oc_collect_namespaces.sh
 │   ├── oc_collect_worknodes.sh
@@ -68,7 +72,8 @@ kubeoptix-harvester/
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces with `oc_collect_all_namespaces.sh`.
+2. Collects the selected namespaces and certificate metadata with
+   `oc_collect_all_namespaces.sh`.
 3. Scans YAML files for `kind: Secret` and reports them with the cleanup script in dry-run mode.
 
 The cleanup step does not delete files in the normal collection flow. To delete matching Secret manifests, run `oc_remove_secret_manifests.sh` without `--dry-run` after reviewing the output.
@@ -101,6 +106,40 @@ Individual collectors can be used when needed:
 ./collectors/oc_remove_secret_manifests.sh -d ./output --dry-run
 ```
 
+### Certificate metadata
+
+The namespace collector runs the certificate collector automatically. It can
+also be invoked independently:
+
+```bash
+bash collectors/oc_collect_certificates.sh -n app-a -o ./output
+```
+
+Read access to all three resource kinds is required. Ensure the configured
+service account has permission to list Secrets in the selected namespaces;
+do not grant wider access than needed. An inaccessible resource or malformed
+certificate makes the namespace collection fail and leaves partial results.
+
+It scans PEM certificate blocks in Secret `data`, ConfigMap `data` and
+`binaryData`, and Route `certificate`, `caCertificate`, and
+`destinationCACertificate` fields, including every certificate in a chain.
+Only metadata is written: subject, issuer, serial number, validity dates,
+SHA-256 fingerprint, and subject alternative names (when present), with the
+source namespace, resource, and key. Source objects are read into memory;
+no certificate PEM, private key, or source manifest is saved or logged.
+Certificates in pod files, remote endpoints, DER, or PKCS#12 are not scanned.
+This guarantee applies to the certificate collector only: the existing
+namespace collector separately exports ConfigMap and Route manifests, which
+can contain certificate or key data.
+
+Each invocation creates a separate
+`<output_dir>/<namespace>/resources/certificates/run-<unique-id>/` directory, organized
+as `<kind>/<resource-name>/<data-key>-<certificate-index>.txt`. The default
+output root is `/app/data/assessment`; `-o` overrides it for this standalone
+collector. Output is created with owner-only permissions. Collection errors
+are reported on stderr and produce a nonzero exit status; already extracted
+metadata remains available for analysis.
+
 ## Output Structure
 
 The resulting directory has this general shape:
@@ -124,6 +163,8 @@ The resulting directory has this general shape:
     │   │   └── pod-logs/
     │   └── __no_app__/
     └── resources/
+        ├── certificates/
+        │   └── run-<unique-id>/<kind>/<resource>/<key>-<index>.txt
         └── <resource-kind>/<resource-name>.yaml
 ```
 
