@@ -131,11 +131,35 @@ for namespace in app-a app-b; do
   grep -qx "namespace=$namespace" "$leaf" || fail "Wrong namespace in metadata"
   grep -q '^notAfter=' "$leaf" || fail "Missing certificate expiration in integrated output"
   evidence="$(find "$FIXTURE_DIR/integrated/$namespace/resources/quantum-metadata" -name 'evidence.json')"
-  jq -e --arg namespace "$namespace" '.namespace == $namespace and .tls_probe_enabled == false' \
-    "$evidence" >/dev/null || fail "Missing passive TLS migration evidence for $namespace"
+  jq -e --arg namespace "$namespace" \
+    '.namespace == $namespace and .tls_probe_enabled == true and
+     .routes[0].tls_observation.status == "invalid_host" and
+     .certificate_evidence.status == "collected" and
+     (.certificate_evidence.certificates | length) == 7 and
+     any(.certificate_evidence.certificates[];
+         .resource == "secrets/app-tls" and .certificate_index == 1 and
+         .public_key_algorithm == "rsaEncryption" and
+         .extensions.subject_alternative_name.value[0] == "DNS:app.example.test")' \
+    "$evidence" >/dev/null || fail "Missing structured TLS migration evidence for $namespace"
 done
 grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log" \
   || fail "Missing final namespace progress"
+
+mkdir "$FIXTURE_DIR/evidence"
+printf '%s\n' '{"namespace":"app-a","evidence":[{"category":"pki","subject":"issuer","status":"passed","source":"operator","observed_at":"2026-01-02T03:04:05Z","details":{"operation":"revocation"},"references":[]}]}' \
+  > "$FIXTURE_DIR/evidence/app-a.json"
+if bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" --evidence-dir "$FIXTURE_DIR/evidence" \
+  > "$FIXTURE_DIR/log" 2> "$FIXTURE_DIR/errors"; then
+  fail "Missing namespace evidence file must be rejected"
+fi
+grep -q 'Evidence file not found' "$FIXTURE_DIR/errors" || fail "Missing evidence file error"
+printf '{"namespace":"app-b","evidence":[]}\n' > "$FIXTURE_DIR/evidence/app-b.json"
+bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" --evidence-dir "$FIXTURE_DIR/evidence" > "$FIXTURE_DIR/log"
+mapfile -t evidence_files < <(find "$FIXTURE_DIR/integrated/app-a/resources/quantum-metadata" -name evidence.json)
+jq -s -e 'any(.[]; any(.declared_evidence[]; .category == "pki" and .details.operation == "revocation"))' \
+  "${evidence_files[@]}" >/dev/null || fail "Operator evidence was not passed through to the report"
 
 if DENY_SECRETS=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces app-a > "$FIXTURE_DIR/integrated.log" 2> "$FIXTURE_DIR/errors"; then

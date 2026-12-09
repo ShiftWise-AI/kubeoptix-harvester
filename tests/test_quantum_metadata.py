@@ -65,6 +65,9 @@ class QuantumMetadataTests(unittest.TestCase):
         ]
         report, failed = metadata.collect("app", {}, True)
         self.assertTrue(failed)
+        self.assertEqual(report["tls_probe_summary"], {
+            "status": "incomplete", "eligible": 1, "attempted": 1, "verified": 0, "failed": 1,
+        })
         self.assertEqual(report["routes"][0]["tls_observation"]["status"], "handshake_or_verification_failed")
         self.assertEqual(report["routes"][0]["tls_observation"]["verification_error"], "certificate expired")
         self.assertIsNone(report["routes"][1]["tls_observation"])
@@ -83,6 +86,13 @@ class QuantumMetadataTests(unittest.TestCase):
         self.assertEqual(observation["key_exchange"], "X25519, 253 bits")
         self.assertEqual(metadata.probe_tls("-invalid")["status"], "invalid_host")
         self.assertEqual(run.call_count, 1)
+
+    @patch.object(metadata.subprocess, "run")
+    def test_timeout_is_incomplete_evidence(self, run):
+        run.side_effect = subprocess.TimeoutExpired("openssl", 10)
+        observation = metadata.probe_tls("web.example.test")
+        self.assertEqual(observation["status"], "timeout")
+        self.assertIsNone(observation["protocol"])
 
     def test_real_verified_tls_handshake(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -139,21 +149,83 @@ class QuantumMetadataTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 metadata.load_declarations(path)
 
+    def test_external_evidence_validation_and_coverage(self):
+        record = {
+            "category": "pki", "subject": "issuer", "status": "passed",
+            "source": "operator", "observed_at": "2026-01-02T03:04:05Z",
+            "details": {"operation": "revocation", "result": "success"},
+            "references": ["internal-report-1"],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "evidence.json"
+            path.write_text(json.dumps({"namespace": "app", "evidence": [record]}), encoding="utf-8")
+            evidence = metadata.load_evidence(path, "app")
+            with patch.object(metadata, "oc_items", side_effect=self.items):
+                report, _ = metadata.collect("app", {}, False, evidence)
+            self.assertEqual(report["declared_evidence"], [record])
+            self.assertEqual(report["declared_evidence_coverage"]["pki"], "provided")
+            self.assertEqual(report["declared_evidence_coverage"]["tls_interoperability"], "not_provided")
+            with self.assertRaisesRegex(ValueError, "namespace"):
+                metadata.load_evidence(path, "other")
+            record["observed_at"] = "2026-01-02T03:04:05"
+            path.write_text(json.dumps({"namespace": "app", "evidence": [record]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "timezone"):
+                metadata.load_evidence(path, "app")
+
+    def test_certificate_evidence_rejects_wrong_namespace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "secrets" / "web"
+            path.mkdir(parents=True)
+            (path / "cert-1.txt").write_text(
+                "namespace=other\nresource=secrets/web\nkey=cert\ncertificate_index=1\n"
+                "subject=CN=test\nissuer=CN=test\nserial=01\nnotBefore=date\nnotAfter=date\n"
+                "sha256 Fingerprint=AA\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "namespace does not match"):
+                metadata.certificate_evidence(directory, "app")
+
+    @patch.object(metadata, "oc_items")
+    def test_empty_namespace_does_not_claim_successful_tls_testing(self, get):
+        get.return_value = []
+        with patch.object(metadata.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "OpenSSL test\n", "")
+            report, failed = metadata.collect("app", {}, True)
+        self.assertFalse(failed)
+        self.assertEqual(report["tls_probe_summary"]["status"], "no_tls_routes")
+        self.assertEqual(report["tls_probe_summary"]["attempted"], 0)
+
     @patch.object(metadata, "collect")
-    def test_cli_writes_private_report_and_fails_for_probe_error(self, collect):
+    def test_cli_writes_private_report_and_continues_after_probe_error(self, collect):
         collect.return_value = ({"routes": [{"tls_observation": {"status": "timeout"}}]}, True)
         with tempfile.TemporaryDirectory() as directory:
             previous_umask = os.umask(0o077)
             try:
                 with patch.object(sys, "argv", ["quantum_metadata.py", "-n", "app", "-o", directory,
                                                "--probe-routes"]):
-                    self.assertEqual(metadata.main(), 1)
+                    self.assertEqual(metadata.main(), 0)
             finally:
                 os.umask(previous_umask)
             output, = Path(directory).glob("app/resources/quantum-metadata/run-*/evidence.json")
             self.assertEqual(output.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(output.read_text())["routes"][0]["tls_observation"]["status"], "timeout")
-            collect.assert_called_once_with("app", {}, True)
+            collect.assert_called_once_with(
+                "app", {}, True, [], {"status": "not_collected", "certificates": []},
+            )
+
+    @patch.object(metadata, "collect")
+    def test_cli_probes_by_default_and_can_disable(self, collect):
+        collect.return_value = ({"routes": []}, False)
+        with tempfile.TemporaryDirectory() as directory:
+            previous_umask = os.umask(0o077)
+            try:
+                for flags in ([], ["--no-probe-routes"]):
+                    with patch.object(sys, "argv", ["quantum_metadata.py", "-n", "app", "-o", directory] + flags):
+                        self.assertEqual(metadata.main(), 0)
+            finally:
+                os.umask(previous_umask)
+        self.assertTrue(collect.call_args_list[0].args[2])
+        self.assertFalse(collect.call_args_list[1].args[2])
 
 
 if __name__ == "__main__":

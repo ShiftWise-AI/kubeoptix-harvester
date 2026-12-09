@@ -12,7 +12,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
 - Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
-- Collects passive TLS migration evidence and optionally probes Route TLS endpoints.
+- Collects TLS migration evidence and automatically probes Route TLS endpoints.
 - Removes common secret and sensitive data patterns from collected files.
 - Exposes a REST API for starting and monitoring collection runs.
 - Deploys on OpenShift through the included Helm chart.
@@ -73,8 +73,8 @@ kubeoptix-harvester/
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces and certificate metadata with
-   `oc_collect_all_namespaces.sh`.
+2. Collects the selected namespaces, certificate metadata, and TLS migration
+   evidence with `oc_collect_all_namespaces.sh`, including active Route probes.
 3. Scans YAML files for `kind: Secret` and reports them with the cleanup script in dry-run mode.
 
 The cleanup step does not delete files in the normal collection flow. To delete matching Secret manifests, run `oc_remove_secret_manifests.sh` without `--dry-run` after reviewing the output.
@@ -145,35 +145,103 @@ metadata remains available for analysis.
 
 ### TLS migration evidence
 
-The namespace collector also writes passive evidence to
+The namespace collector writes evidence to
 `<output_dir>/<namespace>/resources/quantum-metadata/run-<unique-id>/evidence.json`.
 It inventories Route hosts and TLS termination, and pod container image
-references and image IDs. Image names do not prove application or TLS library
-versions. It does not execute commands in containers, inspect traffic, or
-discover external clients.
+references and image IDs. It includes structured certificate metadata from the
+same collection run. Image names do not prove application or TLS library
+versions. It does not execute commands in containers, inspect traffic,
+discover external clients, or validate PKI workflows.
 
-The same evidence can be collected separately, with optional operator-supplied
-HNDL declarations and authorized active TLS probes:
+**Active probes run by default**, including when the namespace collector is
+invoked through the API. Run collection only for namespaces whose TLS Route
+hosts are authorized targets. The standalone collector can disable probes:
 
 ```bash
-python3 src/quantum_metadata.py -n app-a -o ./output \
-  --hndl-file ./hndl.json --probe-routes
+python3 src/quantum_metadata.py -n app-a -o ./output --no-probe-routes
 ```
 
-`--probe-routes` is off by default. When enabled it connects from the
+When active, the collector connects from the
 collector's network to each TLS Route's configured host on port 443, with SNI,
-using the local OpenSSL client and trust store. Only enable it for namespaces
-whose Route hosts are authorized targets. It performs one handshake per Route
+using the local OpenSSL client and trust store. It performs one handshake per Route
 with a 10-second timeout, validates the server hostname and certificate chain,
 and records the negotiated protocol, cipher and key exchange when available.
-The client version and failure status are recorded; any failed probe makes the
-command exit nonzero while preserving the report. A successful handshake is
+The client version and failure status are recorded. Failed probes produce a
+warning and an `incomplete` probe summary but do not stop the collection. A successful handshake is
 evidence only for that client and connection; an absent hybrid/PQC negotiation
 does not establish lack of support. It does not test all clients, algorithms,
 TLS versions, PKI operations, or application compatibility.
 
-The optional JSON file applies to one namespace and contains resource-specific
-declarations:
+The versioned JSON (`schema_version: 2`) includes `namespace`, `collected_at`,
+`routes`, `pods`, `certificate_evidence`, `tls_client`, `tls_probe_summary`,
+`declared_evidence`, and `declared_evidence_coverage`. A summary status of
+`completed` means only that the attempted handshakes verified; it does not
+mean quantum readiness. `no_tls_routes` and `disabled` are distinct from
+completed probes. The main namespace collector populates certificate evidence
+from its own run; standalone collection reports it as `not_collected` unless
+given `--certificates-run <run-directory>`.
+
+#### Operator evidence
+
+Evidence that cannot be observed automatically can be supplied as a JSON file
+for each namespace. For the main command, put files named `<namespace>.json`
+in a directory and run:
+
+```bash
+./run-ocp.sh --namespaces "app-a app-b" --evidence-dir ./evidence
+```
+
+Every selected namespace must have a file; each file's `namespace` must match.
+The single-namespace collector accepts `--evidence-file <file>`; the standalone
+`src/quantum_metadata.py` accepts the same option. The API does not accept
+operator evidence files.
+
+Example `app-a.json`:
+
+```json
+{
+  "namespace": "app-a",
+  "evidence": [
+    {
+      "category": "tls_interoperability",
+      "subject": "client-a to web",
+      "status": "passed",
+      "source": "integration test report",
+      "observed_at": "2026-01-15T12:00:00Z",
+      "details": {
+        "client_version": "1.0",
+        "server_version": "2.0",
+        "tls_library": "example 3.0",
+        "protocol": "TLSv1.3",
+        "key_exchange": "example hybrid group"
+      },
+      "references": ["internal-test-report-123"]
+    }
+  ]
+}
+```
+
+Each record requires exactly `category`, `subject`, `status`, `source`,
+`observed_at`, `details`, and `references`. `observed_at` is an ISO 8601
+timestamp with timezone; `details` is a nonempty object and `references` is an
+array of nonempty strings (which may be empty). Valid statuses are `documented`,
+`passed`, `failed`, `not_tested`, `not_applicable`, and `unknown`.
+Categories are `clients`, `servers`, `tls_libraries`, `integrations`,
+`tls_interoperability`, `pki`, `cryptographic_policy`, `key_protection`,
+`performance`, `monitoring`, `recovery`, and `hndl`.
+
+Use `details` to supply the relevant versions and configurations, tested
+algorithms and parameters, PKI operations and outcomes, confidentiality and
+exposure requirements, performance measurements, or monitoring and recovery
+results. The collector does not validate these category-specific contents.
+Entries and their statuses are **operator assertions**, not independently
+verified observations. Coverage says only whether at least one entry was
+provided for a category; it does not establish completeness. Do not include
+secrets or private keys in evidence files.
+
+The separate optional HNDL JSON file applies to one namespace and contains
+resource-specific declarations. Pass it to the standalone command with
+`--hndl-file <file>`:
 
 ```json
 {

@@ -5,6 +5,7 @@ usage() {
   cat <<'EOF'
 Usage:
   oc_collect_all_namespaces.sh [-o <output_dir>] [--tail-lines <N>] [--namespaces "ns1 ns2"]
+    [--evidence-dir <directory>]
 
 Description:
   Executes the simplified collection for multiple namespaces and organizes the
@@ -27,6 +28,7 @@ OUTPUT_DIR="/app/data/assessment"
 REQUESTED_OUTPUT_DIR=""
 TAIL_LINES="300"
 NAMESPACES="default "
+EVIDENCE_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -41,6 +43,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --namespaces)
       NAMESPACES="${2:-}"
+      shift 2
+      ;;
+    --evidence-dir)
+      EVIDENCE_DIR="${2:-}"
+      [[ -n "$EVIDENCE_DIR" && -d "$EVIDENCE_DIR" ]] || fail "$1 requires an existing directory"
       shift 2
       ;;
     -h|--help)
@@ -65,15 +72,27 @@ read -ra NAMESPACE_LIST <<< "$NAMESPACES"
 TOTAL_NAMESPACES=${#NAMESPACE_LIST[@]}
 (( TOTAL_NAMESPACES > 0 )) || fail "At least one namespace is required"
 
+if [[ -n "$EVIDENCE_DIR" ]]; then
+  for ns in "${NAMESPACE_LIST[@]}"; do
+    [[ "$ns" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#ns} -le 63 ]] \
+      || fail "Invalid namespace: $ns"
+    [[ -f "$EVIDENCE_DIR/$ns.json" ]] || fail "Evidence file not found for namespace: $ns"
+  done
+fi
+
 for index in "${!NAMESPACE_LIST[@]}"; do
   ns="${NAMESPACE_LIST[$index]}"
   progress_start=$(( 10 + index * 75 / TOTAL_NAMESPACES ))
   progress_end=$(( 10 + (index + 1) * 75 / TOTAL_NAMESPACES ))
 
   echo "[INFO] Collecting namespace: $ns"
+  collect_args=(-n "$ns" -o "$OUTPUT_DIR" --tail-lines "$TAIL_LINES")
+  if [[ -n "$EVIDENCE_DIR" ]]; then
+    collect_args+=(--evidence-file "$EVIDENCE_DIR/$ns.json")
+  fi
   COLLECTION_PROGRESS_START="$progress_start" \
     COLLECTION_PROGRESS_END="$progress_end" \
-    bash "$COLLECT_SCRIPT" -n "$ns" -o "$OUTPUT_DIR" --tail-lines "$TAIL_LINES"
+    bash "$COLLECT_SCRIPT" "${collect_args[@]}"
 done
 
 echo "[INFO] Collection completed in: $OUTPUT_DIR"

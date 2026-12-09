@@ -5,6 +5,7 @@ usage() {
   cat <<'EOF'
 Usage:
   oc_collect_namespace.sh -n <namespace> [-o <output_dir>] [--tail-lines <N>]
+    [--evidence-file <json>]
 
 Description:
   Collects only the artifacts below from an OpenShift namespace, grouping them by
@@ -20,7 +21,7 @@ Description:
     - replicasets
     - hpa
     - X.509 certificate metadata from Secrets, ConfigMaps, and Routes
-    - Passive TLS migration evidence from Routes and pods
+    - TLS migration evidence from Routes and pods, including active Route probes
 
   Main output:
     - <namespace>/apps/<app>/pod-logs/<pod>.log
@@ -538,6 +539,7 @@ main() {
   local output_dir=""
   local requested_output_dir=""
   local tail_lines="300"
+  local evidence_file=""
   local fixed_output_dir="/app/data/assessment"
   local script_dir
   script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -557,6 +559,11 @@ main() {
         ;;
       --tail-lines)
         tail_lines="${2:-}"
+        shift 2
+        ;;
+      --evidence-file)
+        evidence_file="${2:-}"
+        [[ -n "$evidence_file" && -f "$evidence_file" ]] || fail "$1 requires an existing file"
         shift 2
         ;;
       -h|--help)
@@ -608,11 +615,20 @@ main() {
 
   log "Step 4/5: collecting certificate metadata"
   finish_status_line
-  bash "$certificate_script" -n "$namespace" -o "$output_dir"
+  local certificate_output certificate_run
+  certificate_output="$(bash "$certificate_script" -n "$namespace" -o "$output_dir")"
+  printf '%s\n' "$certificate_output"
+  [[ "$certificate_output" == "[INFO] Certificate metadata collected in: "* ]] \
+    || fail "Could not locate certificate metadata run"
+  certificate_run="${certificate_output#\[INFO\] Certificate metadata collected in: }"
 
-  log "Step 5/5: collecting passive TLS migration evidence"
+  log "Step 5/5: collecting TLS migration evidence and probing Routes"
   finish_status_line
-  python3 "$quantum_script" -n "$namespace" -o "$output_dir"
+  local quantum_args=(-n "$namespace" -o "$output_dir" --certificates-run "$certificate_run")
+  if [[ -n "$evidence_file" ]]; then
+    quantum_args+=(--evidence-file "$evidence_file")
+  fi
+  python3 "$quantum_script" "${quantum_args[@]}"
   emit_collection_progress 100
 
   log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"

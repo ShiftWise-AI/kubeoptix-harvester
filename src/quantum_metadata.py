@@ -14,6 +14,12 @@ import tempfile
 
 ANNOTATION_PREFIX = "harvester.kubeoptix.io/"
 FIELDS = ("data_classification", "confidentiality_years")
+EVIDENCE_CATEGORIES = (
+    "clients", "servers", "tls_libraries", "integrations", "tls_interoperability",
+    "pki", "cryptographic_policy", "key_protection", "performance",
+    "monitoring", "recovery", "hndl",
+)
+EVIDENCE_STATUSES = ("documented", "passed", "failed", "not_tested", "not_applicable", "unknown")
 HOSTNAME = re.compile(r"(?=.{1,253}\Z)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\Z")
 
 
@@ -63,6 +69,104 @@ def load_declarations(path):
             raise ValueError(f"duplicate declaration for {kind}/{name}")
         declarations[key] = validate_values(item)
     return declarations
+
+
+def load_evidence(path, namespace):
+    if path is None:
+        return []
+    with open(path, encoding="utf-8") as source:
+        data = json.load(source)
+    if not isinstance(data, dict) or set(data) != {"namespace", "evidence"}:
+        raise ValueError("evidence file must contain namespace and evidence")
+    if data["namespace"] != namespace or not isinstance(data["evidence"], list):
+        raise ValueError("evidence namespace must match and evidence must be an array")
+    required = {"category", "subject", "status", "source", "observed_at", "details", "references"}
+    for record in data["evidence"]:
+        if not isinstance(record, dict) or set(record) != required:
+            raise ValueError("evidence records must contain exactly: " + ", ".join(sorted(required)))
+        if record["category"] not in EVIDENCE_CATEGORIES or record["status"] not in EVIDENCE_STATUSES:
+            raise ValueError("invalid evidence category or status")
+        for field in ("subject", "source", "observed_at"):
+            if not isinstance(record[field], str) or not record[field].strip():
+                raise ValueError(f"evidence {field} must be a nonempty string")
+        try:
+            observed = datetime.datetime.fromisoformat(record["observed_at"].replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("evidence observed_at must be an ISO 8601 timestamp with timezone") from exc
+        if observed.tzinfo is None or observed.utcoffset() is None:
+            raise ValueError("evidence observed_at must include a timezone")
+        if not isinstance(record["details"], dict) or not record["details"]:
+            raise ValueError("evidence details must be a nonempty object")
+        if not isinstance(record["references"], list) or not all(
+            isinstance(reference, str) and reference.strip() for reference in record["references"]
+        ):
+            raise ValueError("evidence references must be an array of nonempty strings")
+    return data["evidence"]
+
+
+def certificate_evidence(path, namespace):
+    if path is None:
+        return {"status": "not_collected", "certificates": []}
+    root = Path(path)
+    if not root.is_dir():
+        raise ValueError("certificate run directory not found")
+    certificates = []
+    field_names = {
+        "namespace": "namespace", "resource": "resource", "key": "key",
+        "certificate_index": "certificate_index", "subject": "subject", "issuer": "issuer",
+        "serial": "serial", "notBefore": "not_before", "notAfter": "not_after",
+        "signature_algorithm": "signature_algorithm", "public_key_algorithm": "public_key_algorithm",
+        "public_key_details": "public_key_details", "public_key_curve": "public_key_curve",
+    }
+    extensions = {
+        "X509v3 Subject Alternative Name": "subject_alternative_name",
+        "X509v3 Basic Constraints": "basic_constraints",
+        "X509v3 Key Usage": "key_usage",
+        "X509v3 Extended Key Usage": "extended_key_usage",
+        "X509v3 Subject Key Identifier": "subject_key_identifier",
+        "X509v3 Authority Key Identifier": "authority_key_identifier",
+    }
+    for item in sorted(root.glob("*/*/*.txt")):
+        if item.is_symlink() or not item.is_file():
+            raise ValueError("invalid certificate metadata file")
+        fields = {name: None for name in field_names.values()}
+        fields["sha256_fingerprint"] = None
+        fields["extensions"] = {}
+        current_extension = None
+        for line in item.read_text(encoding="utf-8").splitlines():
+            if line[:1].isspace():
+                if current_extension is None:
+                    raise ValueError(f"unexpected certificate metadata in {item}")
+                fields["extensions"][current_extension]["value"].append(line.strip())
+                continue
+            current_extension = None
+            name, separator, value = line.partition("=")
+            if separator:
+                target = field_names.get(name)
+                if name.lower() == "sha256 fingerprint":
+                    target = "sha256_fingerprint"
+                if target is None:
+                    raise ValueError(f"unknown certificate metadata field in {item}: {name}")
+                fields[target] = int(value) if target == "certificate_index" else value
+                continue
+            name, separator, value = line.partition(":")
+            if separator and name in extensions:
+                current_extension = extensions[name]
+                fields["extensions"][current_extension] = {
+                    "critical": value.strip() == "critical", "value": [],
+                }
+                continue
+            if line:
+                raise ValueError(f"unknown certificate metadata line in {item}")
+        if any(fields[name] is None for name in ("namespace", "resource", "key", "certificate_index",
+                                                  "subject", "issuer", "serial", "not_before",
+                                                  "not_after", "sha256_fingerprint")):
+            raise ValueError(f"incomplete certificate metadata in {item}")
+        if fields["namespace"] != namespace:
+            raise ValueError(f"certificate namespace does not match in {item}")
+        fields["path"] = str(item)
+        certificates.append(fields)
+    return {"status": "collected", "certificates": certificates}
 
 
 def declared_evidence(kind, obj, declarations):
@@ -115,7 +219,8 @@ def probe_tls(host, port=443):
     }
 
 
-def collect(namespace, declarations, active):
+def collect(namespace, declarations, active, evidence=None, certificates=None):
+    declared = evidence if evidence is not None else []
     routes = oc_items("routes.route.openshift.io", namespace)
     pods = oc_items("pods", namespace)
     used = set()
@@ -166,21 +271,48 @@ def collect(namespace, declarations, active):
             if (route.get("spec") or {}).get("tls"):
                 evidence["tls_observation"] = probe_tls(evidence["host"])
                 probe_failed |= evidence["tls_observation"]["status"] != "verified"
+    observations = [route["tls_observation"] for route in route_evidence if route["tls_observation"] is not None]
+    verified = sum(observation["status"] == "verified" for observation in observations)
+    if not active:
+        probe_status = "disabled"
+    elif not observations:
+        probe_status = "no_tls_routes"
+    elif probe_failed:
+        probe_status = "incomplete"
+    else:
+        probe_status = "completed"
     openssl_version = None
     if active:
         openssl_version = subprocess.run(
             ["openssl", "version"], check=True, capture_output=True, text=True,
         ).stdout.strip()
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "namespace": namespace,
         "collected_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "tls_probe_enabled": active,
+        "tls_probe_summary": {
+            "status": probe_status,
+            "eligible": sum(bool((route.get("spec") or {}).get("tls")) for route in routes),
+            "attempted": sum(observation["status"] != "invalid_host" for observation in observations),
+            "verified": verified,
+            "failed": len(observations) - verified,
+        },
         "tls_client": openssl_version,
+        "certificate_evidence": certificates if certificates is not None else {
+            "status": "not_collected", "certificates": [],
+        },
+        "declared_evidence": declared,
+        "declared_evidence_coverage": {
+            category: "provided" if any(item["category"] == category for item in declared)
+            else "not_provided" for category in EVIDENCE_CATEGORIES
+        },
         "limitations": [
             "One local TLS client and one handshake per TLS route; not a compatibility or PQC assessment.",
             "Image identifiers do not establish application or TLS library versions.",
             "HNDL declarations are operator-provided evidence, not inferred risk.",
+            "Declared evidence and its status are operator assertions, not independently verified.",
+            "Declared evidence coverage indicates presence only, not completeness or readiness.",
         ],
         "routes": route_evidence,
         "pods": pod_evidence,
@@ -192,13 +324,22 @@ def main():
     parser.add_argument("-n", "--namespace", required=True)
     parser.add_argument("-o", "--output-dir", default="/app/data/assessment")
     parser.add_argument("--hndl-file", help="JSON file of operator declarations for this namespace")
-    parser.add_argument("--probe-routes", action="store_true", help="actively test TLS routes on port 443")
+    parser.add_argument("--evidence-file", help="JSON file of operator evidence for this namespace")
+    parser.add_argument("--certificates-run", help="certificate metadata run directory to include")
+    probes = parser.add_mutually_exclusive_group()
+    probes.add_argument("--probe-routes", dest="probe_routes", action="store_true",
+                        help="actively test TLS routes on port 443 (default)")
+    probes.add_argument("--no-probe-routes", dest="probe_routes", action="store_false",
+                        help="disable active TLS probes")
+    parser.set_defaults(probe_routes=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", args.namespace):
         parser.error("invalid namespace")
     try:
         declarations = load_declarations(args.hndl_file)
-        report, probe_failed = collect(args.namespace, declarations, args.probe_routes)
+        evidence = load_evidence(args.evidence_file, args.namespace)
+        certificates = certificate_evidence(args.certificates_run, args.namespace)
+        report, probe_failed = collect(args.namespace, declarations, args.probe_routes, evidence, certificates)
         os.umask(0o077)
         parent = Path(args.output_dir) / args.namespace / "resources" / "quantum-metadata"
         parent.mkdir(parents=True, exist_ok=True)
@@ -209,8 +350,7 @@ def main():
             destination.write("\n")
         print(f"Evidence written to {output}")
         if probe_failed:
-            print("ERROR: one or more TLS probes failed; see evidence for status", file=sys.stderr)
-            return 1
+            print("WARNING: one or more TLS probes failed; evidence is incomplete", file=sys.stderr)
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: quantum metadata collection failed: {exc}", file=sys.stderr)

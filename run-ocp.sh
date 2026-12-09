@@ -4,7 +4,7 @@ set -Eeuo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  run-ocp.sh [--namespaces "ns1 ns2"] [--tail-lines N]
+  run-ocp.sh [--namespaces "ns1 ns2"] [--tail-lines N] [--evidence-dir DIR]
 
 Description:
   1. Collects artifacts from OpenShift namespaces
@@ -28,6 +28,7 @@ REMOVE_SECRETS_SCRIPT="$SCRIPT_DIR/collectors/oc_remove_secret_manifests.sh"
 
 NAMESPACES=""
 TAIL_LINES="300"
+EVIDENCE_DIR=""
 FIXED_OUTPUT_DIR="/app/data/assessment"
 
 require_cmd() {
@@ -44,6 +45,11 @@ while [[ $# -gt 0 ]]; do
     --tail-lines)
       TAIL_LINES="${2:-}"
       [[ "$TAIL_LINES" =~ ^[0-9]+$ ]] || fail "--tail-lines requires a non-negative integer"
+      shift 2
+      ;;
+    --evidence-dir)
+      EVIDENCE_DIR="${2:-}"
+      [[ -n "$EVIDENCE_DIR" && -d "$EVIDENCE_DIR" ]] || fail "--evidence-dir requires an existing directory"
       shift 2
       ;;
     -h|--help)
@@ -80,6 +86,9 @@ find "/app/data" -mindepth 1 -maxdepth 1 -type d -name 'oc-health-artifacts-*' -
 collect_args=(-o "$ARTIFACTS_DIR" --tail-lines "$TAIL_LINES")
 if [[ -n "$NAMESPACES" ]]; then
   collect_args+=(--namespaces "$NAMESPACES")
+fi
+if [[ -n "$EVIDENCE_DIR" ]]; then
+  collect_args+=(--evidence-dir "$EVIDENCE_DIR")
 fi
 [[ -f "$COLLECT_WORKNODES_SCRIPT" ]] || fail "Worker node collection script not found: $COLLECT_WORKNODES_SCRIPT"
 [[ -f "$REMOVE_SECRETS_SCRIPT" ]] || fail "Secret removal script not found: $REMOVE_SECRETS_SCRIPT"
