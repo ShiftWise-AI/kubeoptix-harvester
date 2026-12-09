@@ -1,0 +1,10 @@
+namespace=quantum
+resource=configmaps/kube-root-ca.crt
+key=ca.crt
+certificate_index=4
+subject=CN=openshift-kube-apiserver-operator_localhost-recovery-serving-signer@1781493005
+issuer=CN=openshift-kube-apiserver-operator_localhost-recovery-serving-signer@1781493005
+serial=4DFAEFBD1B69EFB2
+notBefore=Jun 15 03:10:05 2026 GMT
+notAfter=Jun 12 03:10:06 2036 GMT
+sha256 Fingerprint=F1:BB:56:1D:8E:59:88:29:6A:99:2E:08:84:21:6D:2A:12:93:BF:80:89:57:17:8C:A0:BA:DE:E0:44:9D:E1:D6

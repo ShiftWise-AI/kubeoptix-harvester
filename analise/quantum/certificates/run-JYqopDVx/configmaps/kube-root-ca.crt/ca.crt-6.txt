@@ -1,0 +1,10 @@
+namespace=quantum
+resource=configmaps/kube-root-ca.crt
+key=ca.crt
+certificate_index=6
+subject=CN=ingress-operator@1781493076
+issuer=CN=ingress-operator@1781493076
+serial=01
+notBefore=Jun 15 03:11:16 2026 GMT
+notAfter=Jun 14 03:11:17 2028 GMT
+sha256 Fingerprint=3F:FB:EF:59:A7:B4:AA:50:CE:3B:9E:22:DB:5E:60:A7:75:08:E2:B1:78:52:DB:FC:88:65:AA:50:C4:17:53:41
