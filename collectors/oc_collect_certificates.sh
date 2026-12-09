@@ -27,7 +27,7 @@ fail() {
 
 collect_headers() {
   local kind="$1" name="$2" key="$3"
-  local line pem="" end_marker="" metadata index=0 errors=0
+  local line pem="" end_marker="" metadata details index=0 errors=0
   local destination="$RUN_DIR/$kind/$name"
 
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -48,10 +48,33 @@ collect_headers() {
         index=$((index + 1))
         if metadata="$(printf '%s' "$pem" | openssl x509 -noout \
           -nameopt RFC2253 -subject -issuer -serial -dates -sha256 -fingerprint \
-          -ext subjectAltName 2>/dev/null)"; then
+          -ext subjectAltName,basicConstraints,keyUsage,extendedKeyUsage,subjectKeyIdentifier,authorityKeyIdentifier 2>/dev/null)" &&
+          details="$(printf '%s' "$pem" | openssl x509 -noout -text 2>/dev/null | awk '
+            !signature && /Signature Algorithm:/ {
+              sub(/^[[:space:]]*Signature Algorithm:[[:space:]]*/, "")
+              print "signature_algorithm=" $0
+              signature = 1
+            }
+            /Public Key Algorithm:/ {
+              sub(/^[[:space:]]*Public Key Algorithm:[[:space:]]*/, "")
+              print "public_key_algorithm=" $0
+              key = 1
+              next
+            }
+            key && /Public-Key:/ {
+              sub(/^[[:space:]]*Public-Key:[[:space:]]*/, "")
+              print "public_key_details=" $0
+            }
+            key && /ASN1 OID:/ {
+              sub(/^[[:space:]]*ASN1 OID:[[:space:]]*/, "")
+              print "public_key_curve=" $0
+              key = 0
+            }
+            key && /X509v3 extensions:|Signature Algorithm:/ { key = 0 }
+          ')"; then
           mkdir -p "$destination" || return 1
-          printf 'namespace=%s\nresource=%s/%s\nkey=%s\ncertificate_index=%s\n%s\n' \
-            "$NAMESPACE" "$kind" "$name" "$key" "$index" "$metadata" \
+          printf 'namespace=%s\nresource=%s/%s\nkey=%s\ncertificate_index=%s\n%s\n%s\n' \
+            "$NAMESPACE" "$kind" "$name" "$key" "$index" "$metadata" "$details" \
             > "$destination/$key-$index.txt" || return 1
         else
           printf 'ERROR: Invalid certificate in %s/%s/%s (index %s)\n' \

@@ -12,6 +12,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
 - Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
+- Collects passive TLS migration evidence and optionally probes Route TLS endpoints.
 - Removes common secret and sensitive data patterns from collected files.
 - Exposes a REST API for starting and monitoring collection runs.
 - Deploys on OpenShift through the included Helm chart.
@@ -24,7 +25,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata.
 - `helm` for chart installation and upgrades.
 - Access to read namespace and workload objects, including Secrets, ConfigMaps,
-  and Routes in each selected namespace.
+  Routes, and pods in each selected namespace.
 - Optional: Docker or Podman for building the image from the `Containerfile`.
 
 ## Technologies
@@ -124,8 +125,10 @@ It scans PEM certificate blocks in Secret `data`, ConfigMap `data` and
 `binaryData`, and Route `certificate`, `caCertificate`, and
 `destinationCACertificate` fields, including every certificate in a chain.
 Only metadata is written: subject, issuer, serial number, validity dates,
-SHA-256 fingerprint, and subject alternative names (when present), with the
-source namespace, resource, and key. Source objects are read into memory;
+SHA-256 fingerprint, public-key and signature algorithms, key details and curve
+when available, and certificate extensions (SAN, constraints, key usage and key
+identifiers when present), with the source namespace, resource, and key.
+Source objects are read into memory;
 no certificate PEM, private key, or source manifest is saved or logged.
 Certificates in pod files, remote endpoints, DER, or PKCS#12 are not scanned.
 This guarantee applies to the certificate collector only: the existing
@@ -139,6 +142,62 @@ output root is `/app/data/assessment`; `-o` overrides it for this standalone
 collector. Output is created with owner-only permissions. Collection errors
 are reported on stderr and produce a nonzero exit status; already extracted
 metadata remains available for analysis.
+
+### TLS migration evidence
+
+The namespace collector also writes passive evidence to
+`<output_dir>/<namespace>/resources/quantum-metadata/run-<unique-id>/evidence.json`.
+It inventories Route hosts and TLS termination, and pod container image
+references and image IDs. Image names do not prove application or TLS library
+versions. It does not execute commands in containers, inspect traffic, or
+discover external clients.
+
+The same evidence can be collected separately, with optional operator-supplied
+HNDL declarations and authorized active TLS probes:
+
+```bash
+python3 src/quantum_metadata.py -n app-a -o ./output \
+  --hndl-file ./hndl.json --probe-routes
+```
+
+`--probe-routes` is off by default. When enabled it connects from the
+collector's network to each TLS Route's configured host on port 443, with SNI,
+using the local OpenSSL client and trust store. Only enable it for namespaces
+whose Route hosts are authorized targets. It performs one handshake per Route
+with a 10-second timeout, validates the server hostname and certificate chain,
+and records the negotiated protocol, cipher and key exchange when available.
+The client version and failure status are recorded; any failed probe makes the
+command exit nonzero while preserving the report. A successful handshake is
+evidence only for that client and connection; an absent hybrid/PQC negotiation
+does not establish lack of support. It does not test all clients, algorithms,
+TLS versions, PKI operations, or application compatibility.
+
+The optional JSON file applies to one namespace and contains resource-specific
+declarations:
+
+```json
+{
+  "resources": [
+    {"kind": "route", "name": "web", "data_classification": "confidential",
+     "confidentiality_years": 10},
+    {"kind": "pod", "name": "web-pod", "confidentiality_years": 20}
+  ]
+}
+```
+
+The same fields can be declared on Routes or pods using annotations
+`harvester.kubeoptix.io/data-classification` and
+`harvester.kubeoptix.io/confidentiality-years` (a nonnegative integer). File
+and annotation values are retained separately, including conflicts; missing
+values are null. Unknown resource names, duplicate declarations, and malformed
+values fail the collection. Declarations are not automatically propagated
+between pods and Routes or converted into HNDL risk. The report is created with
+owner-only permissions and can contain sensitive infrastructure identifiers
+and classification labels; handle it accordingly.
+
+Neither these observations nor certificate metadata alone establish quantum
+readiness or HNDL sensitivity. Validate actual clients, servers, libraries,
+PKI workflows, data sensitivity, and confidentiality requirements separately.
 
 ## Output Structure
 

@@ -65,7 +65,7 @@ grep -q 'subject=CN=Test CA' "$issuer" || fail "Missing second chain certificate
 fingerprint="$(openssl x509 -in "$FIXTURE_DIR/leaf.pem" -noout -sha256 -fingerprint)"
 grep -Fqx "$fingerprint" "$leaf" || fail "Wrong fingerprint"
 for field in namespace=app-a resource=secrets/app-tls key=tls.crt certificate_index=1 \
-  issuer= serial= notBefore= notAfter=; do
+  issuer= serial= notBefore= notAfter= signature_algorithm= public_key_algorithm= public_key_details=; do
   grep -q "^$field" "$leaf" || fail "Missing metadata: $field"
 done
 if grep -R -E -- '-----BEGIN|-----END|not a certificate' "$FIXTURE_DIR/output"; then
@@ -92,7 +92,10 @@ grep -q 'Collection incomplete' "$FIXTURE_DIR/errors" || fail "Missing partial c
   || fail "Independent resource kinds should still be collected"
 
 mkdir "$FIXTURE_DIR/collectors"
+mkdir "$FIXTURE_DIR/src"
 cp "$ROOT/collectors/oc_collect_certificates.sh" "$FIXTURE_DIR/collectors/"
+cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
+printf '{"items":[]}\n' > "$FIXTURE_DIR/pods.json"
 sed "s|fixed_output_dir=\"/app/data/assessment\"|fixed_output_dir=\"$FIXTURE_DIR/integrated\"|" \
   "$ROOT/collectors/oc_collect_namespace.sh" > "$FIXTURE_DIR/collectors/oc_collect_namespace.sh"
 sed "s|OUTPUT_DIR=\"/app/data/assessment\"|OUTPUT_DIR=\"$FIXTURE_DIR/integrated\"|" \
@@ -127,6 +130,9 @@ for namespace in app-a app-b; do
   leaf="$(find "$FIXTURE_DIR/integrated/$namespace/resources/certificates" -path '*/secrets/app-tls/tls.crt-1.txt')"
   grep -qx "namespace=$namespace" "$leaf" || fail "Wrong namespace in metadata"
   grep -q '^notAfter=' "$leaf" || fail "Missing certificate expiration in integrated output"
+  evidence="$(find "$FIXTURE_DIR/integrated/$namespace/resources/quantum-metadata" -name 'evidence.json')"
+  jq -e --arg namespace "$namespace" '.namespace == $namespace and .tls_probe_enabled == false' \
+    "$evidence" >/dev/null || fail "Missing passive TLS migration evidence for $namespace"
 done
 grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log" \
   || fail "Missing final namespace progress"
@@ -163,6 +169,17 @@ done
 bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/empty" > "$FIXTURE_DIR/log"
 [[ "$(find "$FIXTURE_DIR/empty" -type f | wc -l)" == 0 ]] \
   || fail "Empty namespaces must not create metadata"
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj '/CN=ec.example.test' -keyout "$FIXTURE_DIR/ec-key.pem" \
+  -out "$FIXTURE_DIR/ec.pem" >/dev/null 2>&1
+jq -n --rawfile cert "$FIXTURE_DIR/ec.pem" \
+  '{items: [{metadata: {name: "ec"}, data: {"tls.crt": ($cert | @base64)}}]}' \
+  > "$FIXTURE_DIR/secrets.json"
+bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/ec-output" > "$FIXTURE_DIR/log"
+ec="$(find "$FIXTURE_DIR/ec-output" -name 'tls.crt-1.txt')"
+grep -q '^public_key_curve=prime256v1$' "$ec" || fail "Missing EC public key curve"
+grep -q '^signature_algorithm=ecdsa-with-SHA256$' "$ec" || fail "Missing EC signature algorithm"
 
 if bash "$COLLECTOR" -n > "$FIXTURE_DIR/log" 2> "$FIXTURE_DIR/errors"; then
   fail "Missing namespace must be rejected"

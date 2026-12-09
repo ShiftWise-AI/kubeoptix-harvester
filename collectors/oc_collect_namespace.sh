@@ -20,6 +20,7 @@ Description:
     - replicasets
     - hpa
     - X.509 certificate metadata from Secrets, ConfigMaps, and Routes
+    - Passive TLS migration evidence from Routes and pods
 
   Main output:
     - <namespace>/apps/<app>/pod-logs/<pod>.log
@@ -27,12 +28,13 @@ Description:
     - <namespace>/apps/__no_app__/... (items without an application label)
     - <namespace>/resources/<resource-type>/<item-name>.yaml
     - <namespace>/resources/certificates/run-<unique-id>/...
+    - <namespace>/resources/quantum-metadata/run-<unique-id>/evidence.json
 
 Requirements:
   - oc installed
   - authenticated cluster session (oc whoami)
-  - jq, openssl, and base64
-  - read access to Secrets, ConfigMaps, and Routes
+  - jq, openssl, base64, and python3
+  - read access to Secrets, ConfigMaps, Routes, and pods
 EOF
 }
 
@@ -540,6 +542,7 @@ main() {
   local script_dir
   script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
   local certificate_script="$script_dir/oc_collect_certificates.sh"
+  local quantum_script="$script_dir/../src/quantum_metadata.py"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -572,7 +575,8 @@ main() {
   command -v oc >/dev/null 2>&1 || fail "Command 'oc' not found"
   oc whoami >/dev/null 2>&1 || fail "No authenticated OpenShift session. Run: oc login"
   [[ -f "$certificate_script" ]] || fail "Certificate collection script not found: $certificate_script"
-  for dependency in jq openssl base64; do
+  [[ -f "$quantum_script" ]] || fail "TLS evidence script not found: $quantum_script"
+  for dependency in jq openssl base64 python3; do
     command -v "$dependency" >/dev/null 2>&1 || fail "Command '$dependency' not found"
   done
 
@@ -586,10 +590,10 @@ main() {
   mkdir -p "$ns_dir"
 
   log "Starting simplified collection for namespace=$namespace"
-  log "Step 1/4: collecting namespace resources"
+  log "Step 1/5: collecting namespace resources"
   collect_additional_namespace_resources "$namespace" "$ns_dir"
 
-  log "Step 2/4: collecting core resource manifests"
+  log "Step 2/5: collecting core resource manifests"
   local core_resource_kinds=(
     deployment deploymentconfig statefulset configmap route
     service job replicaset hpa
@@ -599,12 +603,16 @@ main() {
     emit_collection_progress "$(( 30 + (index + 1) * 45 / ${#core_resource_kinds[@]} ))"
   done
 
-  log "Step 3/4: collecting application pod logs"
+  log "Step 3/5: collecting application pod logs"
   collect_pod_logs_grouped_by_app "$namespace" "$ns_dir" "$tail_lines"
 
-  log "Step 4/4: collecting certificate metadata"
+  log "Step 4/5: collecting certificate metadata"
   finish_status_line
   bash "$certificate_script" -n "$namespace" -o "$output_dir"
+
+  log "Step 5/5: collecting passive TLS migration evidence"
+  finish_status_line
+  python3 "$quantum_script" -n "$namespace" -o "$output_dir"
   emit_collection_progress 100
 
   log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
