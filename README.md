@@ -172,7 +172,7 @@ evidence only for that client and connection; an absent hybrid/PQC negotiation
 does not establish lack of support. It does not test all clients, algorithms,
 TLS versions, PKI operations, or application compatibility.
 
-The versioned JSON (`schema_version: 2`) includes `namespace`, `collected_at`,
+The versioned JSON (`schema_version: 3`) includes `namespace`, `collected_at`,
 `routes`, `pods`, `certificate_evidence`, `tls_client`, `tls_probe_summary`,
 `declared_evidence`, and `declared_evidence_coverage`. A summary status of
 `completed` means only that the attempted handshakes verified; it does not
@@ -180,6 +180,16 @@ mean quantum readiness. `no_tls_routes` and `disabled` are distinct from
 completed probes. The main namespace collector populates certificate evidence
 from its own run; standalone collection reports it as `not_collected` unless
 given `--certificates-run <run-directory>`.
+
+The `readiness_summary` reports coverage for four required validation
+categories: `clients`, `servers`, `tls_libraries`, and `pki`. Its percentage
+counts only categories with operator evidence marked `passed`; missing,
+documented, failed, and other statuses do not count as passed validation. A
+value of `0.0` means none of those categories has a reported pass. Even `100.0`
+is only complete operator-reported evidence coverage: it is not independently
+verified and does not mean readiness was assessed. The summary separately marks
+HNDL data as `operator_evidence_provided` or `not_assessed`; certificate
+metadata is never used to infer HNDL sensitivity.
 
 #### Operator evidence
 

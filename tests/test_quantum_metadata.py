@@ -172,6 +172,44 @@ class QuantumMetadataTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "timezone"):
                 metadata.load_evidence(path, "app")
 
+    @patch.object(metadata, "oc_items")
+    def test_readiness_summary_uses_reported_validation_and_never_infers_hndl_from_certificates(self, get):
+        get.side_effect = self.items
+        self.routes[0]["metadata"]["annotations"] = {}
+        certificates = {"status": "collected", "certificates": [{"subject": "CN=web"}]}
+
+        report, _ = metadata.collect("app", {}, False, certificates=certificates)
+        summary = report["readiness_summary"]
+        self.assertEqual(report["schema_version"], 3)
+        self.assertEqual(summary["status"], "insufficient_metadata")
+        self.assertEqual(summary["required_validation_coverage_percent"], 0.0)
+        self.assertEqual(summary["required_validations"], ["clients", "servers", "tls_libraries", "pki"])
+        self.assertEqual(summary["unreported_or_unpassed"], summary["required_validations"])
+        self.assertFalse(summary["evidence_independently_verified"])
+        self.assertFalse(summary["readiness_assessed"])
+        self.assertEqual(summary["hndl"]["status"], "not_assessed")
+        self.assertFalse(summary["hndl"]["sensitivity_inferred_from_certificate_metadata"])
+
+        evidence = [
+            {"category": category, "subject": category, "status": "passed",
+             "source": "operator", "observed_at": "2026-01-02T03:04:05Z",
+             "details": {"result": "passed"}, "references": []}
+            for category in ("clients", "servers", "tls_libraries", "pki")
+        ]
+        evidence.append({
+            "category": "hndl", "subject": "application data", "status": "documented",
+            "source": "operator", "observed_at": "2026-01-02T03:04:05Z",
+            "details": {"confidentiality_years": 10}, "references": [],
+        })
+        report, _ = metadata.collect("app", {}, False, evidence, certificates)
+        summary = report["readiness_summary"]
+        self.assertEqual(summary["status"], "operator_reported_validations_complete")
+        self.assertEqual(summary["required_validation_coverage_percent"], 100.0)
+        self.assertEqual(summary["operator_reported_passes"], ["clients", "servers", "tls_libraries", "pki"])
+        self.assertFalse(summary["readiness_assessed"])
+        self.assertEqual(summary["hndl"]["status"], "operator_evidence_provided")
+        self.assertFalse(summary["hndl"]["sensitivity_inferred_from_certificate_metadata"])
+
     def test_certificate_evidence_rejects_wrong_namespace(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "secrets" / "web"

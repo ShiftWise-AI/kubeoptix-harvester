@@ -19,6 +19,7 @@ EVIDENCE_CATEGORIES = (
     "pki", "cryptographic_policy", "key_protection", "performance",
     "monitoring", "recovery", "hndl",
 )
+REQUIRED_READINESS_VALIDATIONS = ("clients", "servers", "tls_libraries", "pki")
 EVIDENCE_STATUSES = ("documented", "passed", "failed", "not_tested", "not_applicable", "unknown")
 HOSTNAME = re.compile(r"(?=.{1,253}\Z)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\Z")
 
@@ -186,6 +187,41 @@ def declared_evidence(kind, obj, declarations):
     }
 
 
+def readiness_summary(evidence, routes, pods):
+    reported_passes = {
+        record["category"] for record in evidence
+        if record["category"] in REQUIRED_READINESS_VALIDATIONS and record["status"] == "passed"
+    }
+    unreported_or_unpassed = [
+        category for category in REQUIRED_READINESS_VALIDATIONS if category not in reported_passes
+    ]
+    hndl_declaration_provided = any(
+        resource["hndl_declarations"][source] is not None
+        and any(value is not None for value in resource["hndl_declarations"][source].values())
+        for resource in (*routes, *pods)
+        for source in ("annotations", "operator_file")
+    )
+    hndl_evidence_provided = any(record["category"] == "hndl" for record in evidence)
+    return {
+        "status": "insufficient_metadata" if unreported_or_unpassed else "operator_reported_validations_complete",
+        "required_validation_coverage_percent": round(
+            100 * len(reported_passes) / len(REQUIRED_READINESS_VALIDATIONS), 1,
+        ),
+        "required_validations": list(REQUIRED_READINESS_VALIDATIONS),
+        "operator_reported_passes": [
+            category for category in REQUIRED_READINESS_VALIDATIONS if category in reported_passes
+        ],
+        "unreported_or_unpassed": unreported_or_unpassed,
+        "evidence_independently_verified": False,
+        "readiness_assessed": False,
+        "hndl": {
+            "status": "operator_evidence_provided"
+            if hndl_declaration_provided or hndl_evidence_provided else "not_assessed",
+            "sensitivity_inferred_from_certificate_metadata": False,
+        },
+    }
+
+
 def probe_tls(host, port=443):
     if not isinstance(host, str) or not HOSTNAME.fullmatch(host):
         return {"status": "invalid_host", "protocol": None, "cipher": None, "key_exchange": None,
@@ -287,7 +323,7 @@ def collect(namespace, declarations, active, evidence=None, certificates=None):
             ["openssl", "version"], check=True, capture_output=True, text=True,
         ).stdout.strip()
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "namespace": namespace,
         "collected_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "tls_probe_enabled": active,
@@ -307,12 +343,14 @@ def collect(namespace, declarations, active, evidence=None, certificates=None):
             category: "provided" if any(item["category"] == category for item in declared)
             else "not_provided" for category in EVIDENCE_CATEGORIES
         },
+        "readiness_summary": readiness_summary(declared, route_evidence, pod_evidence),
         "limitations": [
             "One local TLS client and one handshake per TLS route; not a compatibility or PQC assessment.",
             "Image identifiers do not establish application or TLS library versions.",
             "HNDL declarations are operator-provided evidence, not inferred risk.",
             "Declared evidence and its status are operator assertions, not independently verified.",
             "Declared evidence coverage indicates presence only, not completeness or readiness.",
+            "Required validation coverage counts operator-reported passed categories only and does not establish readiness.",
         ],
         "routes": route_evidence,
         "pods": pod_evidence,
