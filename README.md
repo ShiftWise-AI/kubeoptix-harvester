@@ -333,6 +333,11 @@ curl http://localhost:8000/namespaces
 ```
 
 The response contains `status`, `count`, and a string array named `namespaces`.
+Both this endpoint and `oc_collect_namespaces.sh` exclude `default` and names
+starting with `openshift-` or `kube-`. The count reflects the filtered list.
+This name-based filter also hides applications using those prefixes, including
+`openshift-gitops`. It applies only to listing: explicitly requested namespaces
+can still be collected, and the CLI default remains unchanged.
 
 ### Start a collection
 
