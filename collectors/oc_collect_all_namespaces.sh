@@ -9,7 +9,7 @@ Usage:
 Description:
   Executes the simplified collection for multiple namespaces and organizes the
   output by namespace/application.
-  Collects only: pod logs, deployments, deploymentconfigs, statefulsets,
+  Collects restricted deployments, deploymentconfigs, statefulsets,
   configmaps, routes, services, jobs, replicasets, and hpa.
 EOF
 }

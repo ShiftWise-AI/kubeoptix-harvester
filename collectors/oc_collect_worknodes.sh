@@ -109,6 +109,7 @@ command -v oc >/dev/null 2>&1 || fail "Command 'oc' not found in PATH"
 oc whoami >/dev/null 2>&1 || fail "No authenticated OpenShift session. Run: oc login"
 
 WORKNODES_DIR="$OUTPUT_DIR/worknodes"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$WORKNODES_DIR"
 
 mapfile -t WORKER_NODES < <(
@@ -125,7 +126,11 @@ fi
 for node in "${WORKER_NODES[@]}"; do
   [[ -n "$node" ]] || continue
   echo "[INFO] Collecting worker node: $node"
-  oc get node "$node" -o yaml > "$WORKNODES_DIR/$node.yaml"
+  if ! oc get node "$node" -o json 2>/dev/null | \
+    python3 "$SCRIPT_DIR/../src/sanitize_manifest.py" > "$WORKNODES_DIR/$node.yaml"; then
+    rm -f -- "$WORKNODES_DIR/$node.yaml"
+    fail "Could not collect sanitized node manifest"
+  fi
 done
 
 echo "[INFO] Worker node collection completed in: $WORKNODES_DIR"

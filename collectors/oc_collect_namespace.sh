@@ -9,7 +9,6 @@ Usage:
 Description:
   Collects only the artifacts below from an OpenShift namespace, grouping them by
   namespace and application, along with additional namespaced resources:
-    - pod logs
     - deployments
     - deploymentconfigs
     - statefulsets
@@ -21,7 +20,6 @@ Description:
     - hpa
 
   Main output:
-    - <namespace>/apps/<app>/pod-logs/<pod>.log
     - <namespace>/apps/<app>/<resource-type>/<item-name>.yaml
     - <namespace>/apps/__no_app__/... (items without an application label)
     - <namespace>/resources/<resource-type>/<item-name>.yaml
@@ -405,6 +403,18 @@ resolve_app_name_for_resource() {
   printf '%s' "$(sanitize_name "$app_name")"
 }
 
+write_resource_manifest() {
+  local item="$1"
+  local namespace="$2"
+  local out_file="$3"
+  if ! oc get "$item" -n "$namespace" -o json 2>/dev/null | \
+    python3 "$(dirname "${BASH_SOURCE[0]}")/../src/sanitize_manifest.py" >"$out_file"; then
+    rm -f -- "$out_file"
+    printf 'ERROR: Could not collect sanitized resource manifest\n' >&2
+    return 1
+  fi
+}
+
 # Collect core resource manifests and persist them under the namespace/application layout.
 collect_resource_kind_items() {
   local namespace="$1"
@@ -438,7 +448,7 @@ collect_resource_kind_items() {
     out_file="$item_dir/${safe_item}.yaml"
 
     mkdir -p "$item_dir"
-    oc get "$item" -n "$namespace" -o yaml >"$out_file" 2>/dev/null || true
+    write_resource_manifest "$item" "$namespace" "$out_file"
 
     show_progress "Processing $resource_kind" "$((index + 1))" "$total_items"
   done
@@ -478,7 +488,7 @@ collect_additional_namespace_resources() {
       local out_file="$resource_dir/${safe_item}.yaml"
 
       mkdir -p "$resource_dir"
-      oc get "$item" -n "$namespace" -o yaml >"$out_file" 2>/dev/null || true
+      write_resource_manifest "$item" "$namespace" "$out_file"
     done
 
     show_progress "Collecting namespace resources" "$((index + 1))" "$total_kinds"
@@ -486,45 +496,6 @@ collect_additional_namespace_resources() {
   done
   clear_progress_line
   emit_collection_progress 30
-}
-
-# Collect pod logs and group them by application label after the namespace resources are gathered.
-collect_pod_logs_grouped_by_app() {
-  local namespace="$1"
-  local ns_dir="$2"
-  local tail_lines="$3"
-
-  log "Collecting pod logs for namespace=$namespace"
-  mapfile -t pods < <(oc get pods -n "$namespace" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null)
-
-  local total_pods=${#pods[@]}
-  if (( total_pods == 0 )); then
-    log "No pods found for namespace: $namespace"
-    emit_collection_progress 100
-    return
-  fi
-
-  show_progress "Collecting pod logs" 0 "$total_pods"
-  for index in "${!pods[@]}"; do
-    local pod="${pods[$index]}"
-    [[ -n "$pod" ]] || continue
-
-    local app_name
-    local pods_logs_dir
-    local pod_log
-
-    app_name="$(resolve_app_name_for_resource "pod" "$pod" "$namespace")"
-    pods_logs_dir="$ns_dir/apps/$app_name/pod-logs"
-    pod_log="$pods_logs_dir/${pod}.log"
-
-    mkdir -p "$pods_logs_dir"
-    oc logs "$pod" -n "$namespace" --all-containers --tail="$tail_lines" >"$pod_log" 2>&1 || true
-
-    show_progress "Collecting pod logs" "$((index + 1))" "$total_pods"
-    emit_collection_progress "$(( 75 + (index + 1) * 25 / total_pods ))"
-  done
-  clear_progress_line
-  emit_collection_progress 100
 }
 
 main() {
@@ -575,10 +546,17 @@ main() {
   mkdir -p "$ns_dir"
 
   log "Starting simplified collection for namespace=$namespace"
-  log "Step 1/3: collecting namespace resources"
+  log "Step 1/3: collecting certificate metadata (pod logs disabled)"
+  local certificate_failed=0
+  if ! python3 "$(dirname "${BASH_SOURCE[0]}")/../src/collect_certificates.py" "$namespace"; then
+    certificate_failed=1
+    printf 'ERROR: Certificate metadata collection incomplete for namespace %s\n' "$namespace" >&2
+  fi
+
+  log "Step 2/3: collecting namespace resources"
   collect_additional_namespace_resources "$namespace" "$ns_dir"
 
-  log "Step 2/3: collecting core resource manifests"
+  log "Step 3/3: collecting core resource manifests"
   local core_resource_kinds=(
     deployment deploymentconfig statefulset configmap route
     service job replicaset hpa
@@ -588,8 +566,11 @@ main() {
     emit_collection_progress "$(( 30 + (index + 1) * 45 / ${#core_resource_kinds[@]} ))"
   done
 
-  log "Step 3/3: collecting application pod logs"
-  collect_pod_logs_grouped_by_app "$namespace" "$ns_dir" "$tail_lines"
+  if (( certificate_failed )); then
+    clear_progress_line
+    fail "Certificate metadata collection incomplete for namespace $namespace"
+  fi
+  emit_collection_progress 100
 
   log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
   finish_status_line

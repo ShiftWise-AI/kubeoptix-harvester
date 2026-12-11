@@ -2,7 +2,7 @@
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch workflow and contribution process.
 
-KubeOptix Harvester is a small OpenShift collection and sanitization toolkit. It connects to a live cluster, inventories namespaces and workloads, exports manifests and pod logs, and writes the results under `/app/data/assessment` for downstream analysis. The project also scans collected files for common secret patterns so sensitive values can be removed before the data is shared or stored outside the cluster.
+KubeOptix Harvester is a small OpenShift collection and sanitization toolkit. It connects to a live cluster, inventories namespaces and workloads, exports restricted manifests, and writes the results under `/app/data/assessment` for downstream analysis.
 
 The main runtime is a FastAPI service that exposes endpoints to trigger a collection job, check progress, list namespaces, and inspect the generated artifacts. The Helm chart packages the application for deployment on OpenShift and wires it to a StatefulSet, Service, PVC, and build pipeline.
 
@@ -10,8 +10,8 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 
 - Collects worker node manifests from the cluster.
 - Enumerates namespaces and lists cluster resources.
-- Collects namespace-level resources and pod logs.
-- Removes common secret and sensitive data patterns from collected files.
+- Collects restricted namespace-level resources and public certificate metadata.
+- Excludes pod logs and manifest fields that can contain credentials.
 - Exposes a REST API for starting and monitoring collection runs.
 - Deploys on OpenShift through the included Helm chart.
 
@@ -71,6 +71,15 @@ kubeoptix-harvester/
 2. Collects the selected namespaces with `oc_collect_all_namespaces.sh`.
 3. Scans YAML files for `kind: Secret` and reports them with the cleanup script in dry-run mode.
 
+For each namespace, the collector also reads Secrets, ConfigMaps, and Routes in memory and writes public certificate metadata to
+`<KUBEOPTIX_METADATA_DIR>/<namespace>/resources/quantum-metadata/run-<id>/evidence.json`.
+The default metadata root is `/app/data/assessment`; configure the same shared root in Core AI.
+Each run is atomic and contains an independent schema-version-3 snapshot. If any resource cannot be read or processed, the snapshot reports `not_collected` with limitations, and the collector exits with an error. Invalid or ambiguously timed retained snapshots must be resolved before another snapshot can be published.
+The ConfigMaps named exactly `openshift-service-ca.crt` and `kube-root-ca.crt` are excluded from certificate collection.
+Secret contents, private keys, and certificate PEM are not written to the evidence snapshot. Manifests contain an allowlist of assessment fields; ConfigMap values, Route TLS keys, container environment values, commands, annotations, and pod logs are excluded. Unknown resource kinds retain only identifying metadata. This limits analysis of omitted fields. The allowlist cannot detect credentials embedded in retained identifiers or other allowed fields.
+
+Existing artifacts from earlier runs are not deleted or retroactively sanitized and may contain sensitive data. Review and remove or sanitize them before sharing the assessment directory.
+
 The cleanup step does not delete files in the normal collection flow. To delete matching Secret manifests, run `oc_remove_secret_manifests.sh` without `--dry-run` after reviewing the output.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
@@ -120,14 +129,13 @@ The resulting directory has this general shape:
     │   │   ├── routes/
     │   │   ├── services/
     │   │   ├── jobs/
-    │   │   ├── replicasets/
-    │   │   └── pod-logs/
+    │   │   └── replicasets/
     │   └── __no_app__/
     └── resources/
         └── <resource-kind>/<resource-name>.yaml
 ```
 
-Application resources are grouped using the `app` label. Objects without that label are stored under `apps/__no_app__`. Pod logs contain up to `--tail-lines` lines per pod, with a default of `300`.
+Application resources are grouped using the `app` label. Objects without that label are stored under `apps/__no_app__`. The `--tail-lines` option is retained for compatibility but has no effect while pod log collection is disabled.
 
 ## REST API
 
@@ -253,8 +261,9 @@ Useful environment variables are `RELEASE`, `NS`, `CHART_PATH`, `WAIT_TIMEOUT`, 
 | `scalePolicy.maxReplicas` | `1` | Maximum replicas configured by the chart policy |
 | `podEnv.HOME` | `/tmp` | Writable home directory in the container |
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path used by CLI tooling |
+| `podEnv.KUBEOPTIX_METADATA_DIR` | `/app/data/assessment` | Root for certificate evidence snapshots; must be shared with Core AI |
 | `LOG_LEVEL` | `INFO` | Python logging level |
-| `--tail-lines` | `300` | Maximum pod log lines per pod |
+| `--tail-lines` | `300` | Accepted for compatibility; pod log collection is disabled |
 
 The service-account token is used by the example startup script to run `oc login` against the in-cluster Kubernetes API. Review the granted RBAC permissions before deploying to a production cluster.
 
