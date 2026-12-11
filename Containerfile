@@ -14,8 +14,9 @@ RUN curl --fail --silent --show-error --location \
     && (for attempt in 1 2 3; do \
         if go get github.com/moby/buildkit@v0.28.1 github.com/moby/go-archive@v0.3.0 \
             github.com/moby/spdystream@v0.5.1 github.com/sigstore/fulcio@v1.8.6 \
-            go.opentelemetry.io/otel@v1.44.0 golang.org/x/crypto@v0.57.0 \
-            golang.org/x/net@v0.60.0 \
+            go.opentelemetry.io/otel@v1.44.0 golang.org/x/crypto@v0.58.0 \
+            golang.org/x/net@v0.62.0 github.com/go-jose/go-jose/v4@v4.1.6 \
+            github.com/klauspost/compress@v1.20.2 \
             github.com/go-git/go-git/v5@v5.19.2 github.com/go-git/go-billy/v5@v5.9.0 \
             google.golang.org/grpc@v1.83.2; then exit 0; fi; \
         if [ "$attempt" -eq 3 ]; then exit 1; fi; \
