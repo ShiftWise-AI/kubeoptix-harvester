@@ -11,6 +11,8 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Collects worker node manifests from the cluster.
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
+- Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
+- Collects TLS migration evidence and automatically probes Route TLS endpoints.
 - Removes common secret and sensitive data patterns from collected files.
 - Exposes a REST API for starting and monitoring collection runs.
 - Deploys on OpenShift through the included Helm chart.
@@ -20,8 +22,10 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - `oc` with a valid login to the target OpenShift cluster.
 - `python3` 3.9 or later.
 - `bash` with standard shell utilities.
+- `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata.
 - `helm` for chart installation and upgrades.
-- Access to read namespace and workload objects in the target cluster.
+- Access to read namespace and workload objects, including Secrets, ConfigMaps,
+  Routes, and pods in each selected namespace.
 - Optional: Docker or Podman for building the image from the `Containerfile`.
 
 ## Technologies
@@ -47,6 +51,7 @@ kubeoptix-harvester/
 │   └── api.py                     # FastAPI service and collection endpoints
 ├── collectors/
 │   ├── oc_collect_all_namespaces.sh
+│   ├── oc_collect_certificates.sh
 │   ├── oc_collect_namespace.sh
 │   ├── oc_collect_namespaces.sh
 │   ├── oc_collect_worknodes.sh
@@ -68,7 +73,8 @@ kubeoptix-harvester/
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces with `oc_collect_all_namespaces.sh`.
+2. Collects the selected namespaces, certificate metadata, and TLS migration
+   evidence with `oc_collect_all_namespaces.sh`, including active Route probes.
 3. Scans YAML files for `kind: Secret` and reports them with the cleanup script in dry-run mode.
 
 The cleanup step does not delete files in the normal collection flow. To delete matching Secret manifests, run `oc_remove_secret_manifests.sh` without `--dry-run` after reviewing the output.
@@ -101,6 +107,183 @@ Individual collectors can be used when needed:
 ./collectors/oc_remove_secret_manifests.sh -d ./output --dry-run
 ```
 
+### Certificate metadata
+
+The namespace collector runs the certificate collector automatically. It can
+also be invoked independently:
+
+```bash
+bash collectors/oc_collect_certificates.sh -n app-a -o ./output
+```
+
+Read access to all three resource kinds is required. Ensure the configured
+service account has permission to list Secrets in the selected namespaces;
+do not grant wider access than needed. An inaccessible resource or malformed
+certificate makes the namespace collection fail and leaves partial results.
+
+It scans PEM certificate blocks in Secret `data`, ConfigMap `data` and
+`binaryData`, and Route `certificate`, `caCertificate`, and
+`destinationCACertificate` fields, including every certificate in a chain.
+Only metadata is written: subject, issuer, serial number, validity dates,
+SHA-256 fingerprint, public-key and signature algorithms, key details and curve
+when available, and certificate extensions (SAN, constraints, key usage and key
+identifiers when present), with the source namespace, resource, and key.
+
+The TLS migration report includes versioned validity, legacy-cryptography and
+quantum-resistance assessments. Classifications distinguish certificate-level
+PQC from TLS protocol-level key exchange. Unsupported algorithms and incomplete
+issuer/chain metadata remain `QUANTUM_UNKNOWN`; ML-KEM values are not treated
+as certificate signature algorithms. Duplicate certificates retain all source
+references and are available in `unique_certificates`.
+Source objects are read into memory;
+no certificate PEM, private key, or source manifest is saved or logged.
+Certificates in pod files, remote endpoints, DER, or PKCS#12 are not scanned.
+This guarantee applies to the certificate collector only: the existing
+namespace collector separately exports ConfigMap and Route manifests, which
+can contain certificate or key data.
+
+Each invocation creates a separate
+`<output_dir>/<namespace>/resources/certificates/run-<unique-id>/` directory, organized
+as `<kind>/<resource-name>/<data-key>-<certificate-index>.txt`. The default
+output root is `/app/data/assessment`; `-o` overrides it for this standalone
+collector. Output is created with owner-only permissions. Collection errors
+are reported on stderr and produce a nonzero exit status; already extracted
+metadata remains available for analysis.
+
+### TLS migration evidence
+
+The namespace collector writes evidence to
+`<output_dir>/<namespace>/resources/quantum-metadata/run-<unique-id>/evidence.json`.
+It inventories Route hosts and TLS termination, and pod container image
+references and image IDs. It includes structured certificate metadata from the
+same collection run. Image names do not prove application or TLS library
+versions. It does not execute commands in containers, inspect traffic,
+discover external clients, or validate PKI workflows.
+
+**Active probes run by default**, including when the namespace collector is
+invoked through the API. Run collection only for namespaces whose TLS Route
+hosts are authorized targets. The standalone collector can disable probes:
+
+```bash
+python3 src/quantum_metadata.py -n app-a -o ./output --no-probe-routes
+```
+
+When active, the collector connects from the
+collector's network to each TLS Route's configured host on port 443, with SNI,
+using the local OpenSSL client and trust store. It performs one handshake per Route
+with a 10-second timeout, validates the server hostname and certificate chain,
+and records the negotiated protocol, cipher and key exchange when available.
+The client version and failure status are recorded. Failed probes produce a
+warning and an `incomplete` probe summary but do not stop the collection. A successful handshake is
+evidence only for that client and connection; an absent hybrid/PQC negotiation
+does not establish lack of support. It does not test all clients, algorithms,
+TLS versions, PKI operations, or application compatibility.
+
+The versioned JSON (`schema_version: 3`) includes `namespace`, `collected_at`,
+`routes`, `pods`, `certificate_evidence`, `tls_client`, `tls_probe_summary`,
+`declared_evidence`, and `declared_evidence_coverage`. A summary status of
+`completed` means only that the attempted handshakes verified; it does not
+mean quantum readiness. `no_tls_routes` and `disabled` are distinct from
+completed probes. The main namespace collector populates certificate evidence
+from its own run; standalone collection reports it as `not_collected` unless
+given `--certificates-run <run-directory>`.
+
+The `readiness_summary` reports coverage for four required validation
+categories: `clients`, `servers`, `tls_libraries`, and `pki`. Its percentage
+counts only categories with operator evidence marked `passed`; missing,
+documented, failed, and other statuses do not count as passed validation. A
+value of `0.0` means none of those categories has a reported pass. Even `100.0`
+is only complete operator-reported evidence coverage: it is not independently
+verified and does not mean readiness was assessed. The summary separately marks
+HNDL data as `operator_evidence_provided` or `not_assessed`; certificate
+metadata is never used to infer HNDL sensitivity.
+
+#### Operator evidence
+
+Evidence that cannot be observed automatically can be supplied as a JSON file
+for each namespace. For the main command, put files named `<namespace>.json`
+in a directory and run:
+
+```bash
+./run-ocp.sh --namespaces "app-a app-b" --evidence-dir ./evidence
+```
+
+Every selected namespace must have a file; each file's `namespace` must match.
+The single-namespace collector accepts `--evidence-file <file>`; the standalone
+`src/quantum_metadata.py` accepts the same option. The API does not accept
+operator evidence files.
+
+Example `app-a.json`:
+
+```json
+{
+  "namespace": "app-a",
+  "evidence": [
+    {
+      "category": "tls_interoperability",
+      "subject": "client-a to web",
+      "status": "passed",
+      "source": "integration test report",
+      "observed_at": "2026-01-15T12:00:00Z",
+      "details": {
+        "client_version": "1.0",
+        "server_version": "2.0",
+        "tls_library": "example 3.0",
+        "protocol": "TLSv1.3",
+        "key_exchange": "example hybrid group"
+      },
+      "references": ["internal-test-report-123"]
+    }
+  ]
+}
+```
+
+Each record requires exactly `category`, `subject`, `status`, `source`,
+`observed_at`, `details`, and `references`. `observed_at` is an ISO 8601
+timestamp with timezone; `details` is a nonempty object and `references` is an
+array of nonempty strings (which may be empty). Valid statuses are `documented`,
+`passed`, `failed`, `not_tested`, `not_applicable`, and `unknown`.
+Categories are `clients`, `servers`, `tls_libraries`, `integrations`,
+`tls_interoperability`, `pki`, `cryptographic_policy`, `key_protection`,
+`performance`, `monitoring`, `recovery`, and `hndl`.
+
+Use `details` to supply the relevant versions and configurations, tested
+algorithms and parameters, PKI operations and outcomes, confidentiality and
+exposure requirements, performance measurements, or monitoring and recovery
+results. The collector does not validate these category-specific contents.
+Entries and their statuses are **operator assertions**, not independently
+verified observations. Coverage says only whether at least one entry was
+provided for a category; it does not establish completeness. Do not include
+secrets or private keys in evidence files.
+
+The separate optional HNDL JSON file applies to one namespace and contains
+resource-specific declarations. Pass it to the standalone command with
+`--hndl-file <file>`:
+
+```json
+{
+  "resources": [
+    {"kind": "route", "name": "web", "data_classification": "confidential",
+     "confidentiality_years": 10},
+    {"kind": "pod", "name": "web-pod", "confidentiality_years": 20}
+  ]
+}
+```
+
+The same fields can be declared on Routes or pods using annotations
+`harvester.kubeoptix.io/data-classification` and
+`harvester.kubeoptix.io/confidentiality-years` (a nonnegative integer). File
+and annotation values are retained separately, including conflicts; missing
+values are null. Unknown resource names, duplicate declarations, and malformed
+values fail the collection. Declarations are not automatically propagated
+between pods and Routes or converted into HNDL risk. The report is created with
+owner-only permissions and can contain sensitive infrastructure identifiers
+and classification labels; handle it accordingly.
+
+Neither these observations nor certificate metadata alone establish quantum
+readiness or HNDL sensitivity. Validate actual clients, servers, libraries,
+PKI workflows, data sensitivity, and confidentiality requirements separately.
+
 ## Output Structure
 
 The resulting directory has this general shape:
@@ -124,6 +307,8 @@ The resulting directory has this general shape:
     │   │   └── pod-logs/
     │   └── __no_app__/
     └── resources/
+        ├── certificates/
+        │   └── run-<unique-id>/<kind>/<resource>/<key>-<index>.txt
         └── <resource-kind>/<resource-name>.yaml
 ```
 

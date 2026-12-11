@@ -11,12 +11,18 @@ RUN curl --fail --silent --show-error --location \
         https://github.com/openshift/oc/archive/d0f23b14fbf35493e5b713e25ecf662ec239e76c.tar.gz \
         --output /tmp/oc-source.tar.gz \
     && tar -xzf /tmp/oc-source.tar.gz --strip-components=1 \
-    && go get github.com/moby/buildkit@v0.28.1 github.com/moby/go-archive@v0.3.0 \
-        github.com/moby/spdystream@v0.5.1 github.com/sigstore/fulcio@v1.8.6 \
-        go.opentelemetry.io/otel@v1.44.0 golang.org/x/crypto@v0.57.0 \
-        golang.org/x/net@v0.60.0 \
-        github.com/go-git/go-git/v5@v5.19.2 github.com/go-git/go-billy/v5@v5.9.0 \
-        google.golang.org/grpc@v1.83.2 \
+    && (for attempt in 1 2 3; do \
+        if go get github.com/moby/buildkit@v0.28.1 github.com/moby/go-archive@v0.3.0 \
+            github.com/moby/spdystream@v0.5.1 github.com/sigstore/fulcio@v1.8.6 \
+            go.opentelemetry.io/otel@v1.44.0 golang.org/x/crypto@v0.58.0 \
+            golang.org/x/net@v0.62.0 github.com/go-jose/go-jose/v4@v4.1.6 \
+            github.com/klauspost/compress@v1.20.2 \
+            github.com/go-git/go-git/v5@v5.19.2 github.com/go-git/go-billy/v5@v5.9.0 \
+            google.golang.org/grpc@v1.83.2; then exit 0; fi; \
+        if [ "$attempt" -eq 3 ]; then exit 1; fi; \
+        echo "Go dependency resolution failed; retrying (attempt $((attempt + 1))/3)"; \
+        sleep "$((attempt * 5))"; \
+    done) \
     && archive_dir="$(go list -mod=mod -f '{{.Dir}}' github.com/docker/docker/pkg/archive)" \
     && chmod u+w "$archive_dir" \
     && chmod u+w "$archive_dir/archive_deprecated.go" \
@@ -47,6 +53,9 @@ ENV PATH=/app/.venv/bin:$PATH
 
 RUN dnf update -y \
     && dnf install -y \
+    coreutils-single \
+    jq \
+    openssl \
     python3 \
     python3-pip \
     && dnf clean all \

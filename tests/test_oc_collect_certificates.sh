@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+COLLECTOR="$ROOT/collectors/oc_collect_certificates.sh"
+FIXTURE_DIR="$(mktemp -d)"
+export FIXTURE_DIR
+trap 'rm -rf -- "$FIXTURE_DIR"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+mkdir "$FIXTURE_DIR/bin"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+  -subj '/CN=app.example.test' -addext 'subjectAltName=DNS:app.example.test' \
+  -keyout "$FIXTURE_DIR/key.pem" -out "$FIXTURE_DIR/leaf.pem" >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+  -subj '/CN=Test CA' -keyout "$FIXTURE_DIR/ca-key.pem" \
+  -out "$FIXTURE_DIR/ca.pem" >/dev/null 2>&1
+cat "$FIXTURE_DIR/leaf.pem" "$FIXTURE_DIR/ca.pem" > "$FIXTURE_DIR/chain.pem"
+
+jq -n --rawfile chain "$FIXTURE_DIR/chain.pem" --rawfile key "$FIXTURE_DIR/key.pem" \
+  '{items: [{metadata: {name: "app-tls"}, data: {
+    "tls.crt": ($chain | @base64), "tls.key": ($key | @base64),
+    "password": ("not a certificate" | @base64), "binary": "AAECAw=="
+  }}]}' > "$FIXTURE_DIR/secrets.json"
+jq -n --rawfile cert "$FIXTURE_DIR/ca.pem" \
+  '{items: [{metadata: {name: "trust"}, data: {"ca.crt": $cert, "empty": ""},
+    binaryData: {"binary.crt": ($cert | @base64)}}]}' > "$FIXTURE_DIR/configmaps.json"
+jq -n --rawfile cert "$FIXTURE_DIR/leaf.pem" --rawfile ca "$FIXTURE_DIR/ca.pem" \
+  --rawfile key "$FIXTURE_DIR/key.pem" \
+  '{items: [{metadata: {name: "app"}, spec: {tls: {
+    certificate: $cert, caCertificate: $ca, destinationCACertificate: $ca, key: $key
+  }}}]}' > "$FIXTURE_DIR/routes.route.openshift.io.json"
+
+cat > "$FIXTURE_DIR/bin/oc" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == "whoami" ]]; then
+  exit 0
+fi
+[[ "$#" == 6 && "$1" == get && "$3" == -n && "$4" == app-a && "$5" == -o && "$6" == json ]] \
+  || { echo "Unexpected oc arguments" >&2; exit 1; }
+if [[ "${DENY_CONFIGMAPS:-0}" == 1 && "$2" == configmaps ]]; then
+  echo "Forbidden: configmaps" >&2
+  exit 1
+fi
+cat "$FIXTURE_DIR/$2.json"
+EOF
+chmod +x "$FIXTURE_DIR/bin/oc"
+export PATH="$FIXTURE_DIR/bin:$PATH"
+
+bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/output" > "$FIXTURE_DIR/log"
+mapfile -t files < <(find "$FIXTURE_DIR/output" -type f -name '*.txt')
+[[ "${#files[@]}" == 7 ]] || fail "Expected seven certificate metadata files"
+[[ "$(find "$FIXTURE_DIR/output" -type f | wc -l)" == 7 ]] \
+  || fail "Unexpected persisted source files"
+leaf="$(find "$FIXTURE_DIR/output/app-a/resources/certificates" -path '*/secrets/app-tls/tls.crt-1.txt')"
+issuer="$(find "$FIXTURE_DIR/output/app-a/resources/certificates" -path '*/secrets/app-tls/tls.crt-2.txt')"
+grep -q 'subject=CN=app.example.test' "$leaf" || fail "Missing leaf subject"
+grep -q 'DNS:app.example.test' "$leaf" || fail "Missing SAN"
+grep -q 'subject=CN=Test CA' "$issuer" || fail "Missing second chain certificate"
+fingerprint="$(openssl x509 -in "$FIXTURE_DIR/leaf.pem" -noout -sha256 -fingerprint)"
+grep -Fqx "$fingerprint" "$leaf" || fail "Wrong fingerprint"
+for field in namespace=app-a resource=secrets/app-tls key=tls.crt certificate_index=1 \
+  issuer= serial= notBefore= notAfter= signature_algorithm= public_key_algorithm= public_key_details=; do
+  grep -q "^$field" "$leaf" || fail "Missing metadata: $field"
+done
+if grep -R -E -- '-----BEGIN|-----END|not a certificate' "$FIXTURE_DIR/output"; then
+  fail "Source content was persisted"
+fi
+for source in leaf.pem key.pem; do
+  body="$(sed -n '2p' "$FIXTURE_DIR/$source")"
+  if grep -R -F -- "$body" "$FIXTURE_DIR/output"; then
+    fail "Certificate or key body was persisted"
+  fi
+done
+[[ "$(stat -c '%a' "$leaf")" == 600 ]] || fail "Metadata file permissions are not private"
+
+bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/output" > "$FIXTURE_DIR/log"
+[[ "$(find "$FIXTURE_DIR/output/app-a/resources/certificates" -mindepth 1 -maxdepth 1 -type d -name 'run-*' | wc -l)" == 2 ]] \
+  || fail "Repeated runs must not mix metadata"
+
+if DENY_CONFIGMAPS=1 bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/denied" \
+  > "$FIXTURE_DIR/log" 2> "$FIXTURE_DIR/errors"; then
+  fail "Read failures must return nonzero"
+fi
+grep -q 'Collection incomplete' "$FIXTURE_DIR/errors" || fail "Missing partial collection error"
+[[ "$(find "$FIXTURE_DIR/denied" -name '*.txt' | wc -l)" == 5 ]] \
+  || fail "Independent resource kinds should still be collected"
+
+mkdir "$FIXTURE_DIR/collectors"
+mkdir "$FIXTURE_DIR/src"
+cp "$ROOT/collectors/oc_collect_certificates.sh" "$FIXTURE_DIR/collectors/"
+cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
+printf '{"items":[]}\n' > "$FIXTURE_DIR/pods.json"
+sed "s|fixed_output_dir=\"/app/data/assessment\"|fixed_output_dir=\"$FIXTURE_DIR/integrated\"|" \
+  "$ROOT/collectors/oc_collect_namespace.sh" > "$FIXTURE_DIR/collectors/oc_collect_namespace.sh"
+sed "s|OUTPUT_DIR=\"/app/data/assessment\"|OUTPUT_DIR=\"$FIXTURE_DIR/integrated\"|" \
+  "$ROOT/collectors/oc_collect_all_namespaces.sh" > "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh"
+cat > "$FIXTURE_DIR/bin/oc" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == "whoami" ]]; then
+  exit 0
+fi
+[[ "$#" == 6 && "$1" == get && "$3" == -n && "$5" == -o ]] \
+  || { echo "Unexpected oc arguments: $*" >&2; exit 1; }
+case "$6" in
+  json)
+    if [[ "${DENY_SECRETS:-0}" == 1 && "$2" == secrets ]]; then
+      echo "Forbidden: secrets" >&2
+      exit 1
+    fi
+    cat "$FIXTURE_DIR/$2.json"
+    ;;
+  name|jsonpath=*) ;;
+  *) echo "Unexpected output format: $6" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$FIXTURE_DIR/bin/oc"
+
+bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" > "$FIXTURE_DIR/integrated.log"
+for namespace in app-a app-b; do
+  [[ "$(find "$FIXTURE_DIR/integrated/$namespace/resources/certificates" -name '*.txt' | wc -l)" == 7 ]] \
+    || fail "Missing certificate metadata for $namespace"
+  leaf="$(find "$FIXTURE_DIR/integrated/$namespace/resources/certificates" -path '*/secrets/app-tls/tls.crt-1.txt')"
+  grep -qx "namespace=$namespace" "$leaf" || fail "Wrong namespace in metadata"
+  grep -q '^notAfter=' "$leaf" || fail "Missing certificate expiration in integrated output"
+  evidence="$(find "$FIXTURE_DIR/integrated/$namespace/resources/quantum-metadata" -name 'evidence.json')"
+  jq -e --arg namespace "$namespace" \
+    '.namespace == $namespace and .tls_probe_enabled == true and
+     .routes[0].tls_observation.status == "invalid_host" and
+     .certificate_evidence.status == "collected" and
+     (.certificate_evidence.certificates | length) == 7 and
+     any(.certificate_evidence.certificates[];
+         .resource == "secrets/app-tls" and .certificate_index == 1 and
+         .public_key_algorithm == "rsaEncryption" and
+         .extensions.subject_alternative_name.value[0] == "DNS:app.example.test")' \
+    "$evidence" >/dev/null || fail "Missing structured TLS migration evidence for $namespace"
+done
+grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log" \
+  || fail "Missing final namespace progress"
+
+mkdir "$FIXTURE_DIR/evidence"
+printf '%s\n' '{"namespace":"app-a","evidence":[{"category":"pki","subject":"issuer","status":"passed","source":"operator","observed_at":"2026-01-02T03:04:05Z","details":{"operation":"revocation"},"references":[]}]}' \
+  > "$FIXTURE_DIR/evidence/app-a.json"
+if bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" --evidence-dir "$FIXTURE_DIR/evidence" \
+  > "$FIXTURE_DIR/log" 2> "$FIXTURE_DIR/errors"; then
+  fail "Missing namespace evidence file must be rejected"
+fi
+grep -q 'Evidence file not found' "$FIXTURE_DIR/errors" || fail "Missing evidence file error"
+printf '{"namespace":"app-b","evidence":[]}\n' > "$FIXTURE_DIR/evidence/app-b.json"
+bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" --evidence-dir "$FIXTURE_DIR/evidence" > "$FIXTURE_DIR/log"
+mapfile -t evidence_files < <(find "$FIXTURE_DIR/integrated/app-a/resources/quantum-metadata" -name evidence.json)
+jq -s -e 'any(.[]; any(.declared_evidence[]; .category == "pki" and .details.operation == "revocation"))' \
+  "${evidence_files[@]}" >/dev/null || fail "Operator evidence was not passed through to the report"
+
+if DENY_SECRETS=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces app-a > "$FIXTURE_DIR/integrated.log" 2> "$FIXTURE_DIR/errors"; then
+  fail "Namespace collection must fail when certificate collection fails"
+fi
+grep -q 'Collection incomplete' "$FIXTURE_DIR/errors" || fail "Missing integrated collection error"
+if grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log"; then
+  fail "Failed certificate collection must not report completed progress"
+fi
+
+jq -n --rawfile cert "$FIXTURE_DIR/leaf.pem" \
+  '{items: [{metadata: {name: "broken"}, data: {
+    "invalid.crt": ("-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----" | @base64),
+    "partial.crt": ("-----BEGIN CERTIFICATE-----\nincomplete" | @base64),
+    "bad-base64": "!!!",
+    "valid.crt": ($cert | @base64)
+  }}]}' > "$FIXTURE_DIR/secrets.json"
+if bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/broken" \
+  > "$FIXTURE_DIR/log" 2> "$FIXTURE_DIR/errors"; then
+  fail "Malformed certificates or base64 must return nonzero"
+fi
+grep -q 'Invalid certificate' "$FIXTURE_DIR/errors" || fail "Missing invalid certificate error"
+grep -q 'Incomplete certificate' "$FIXTURE_DIR/errors" || fail "Missing incomplete certificate error"
+grep -q 'bad-base64' "$FIXTURE_DIR/errors" || fail "Missing base64 decoding error"
+[[ "$(find "$FIXTURE_DIR/broken" -name '*.txt' | wc -l)" == 6 ]] \
+  || fail "Invalid certificates must not produce files or prevent valid extraction"
+
+for kind in secrets configmaps routes.route.openshift.io; do
+  printf '{"items":[]}\n' > "$FIXTURE_DIR/$kind.json"
+done
+bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/empty" > "$FIXTURE_DIR/log"
+[[ "$(find "$FIXTURE_DIR/empty" -type f | wc -l)" == 0 ]] \
+  || fail "Empty namespaces must not create metadata"
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj '/CN=ec.example.test' -keyout "$FIXTURE_DIR/ec-key.pem" \
+  -out "$FIXTURE_DIR/ec.pem" >/dev/null 2>&1
+jq -n --rawfile cert "$FIXTURE_DIR/ec.pem" \
+  '{items: [{metadata: {name: "ec"}, data: {"tls.crt": ($cert | @base64)}}]}' \
+  > "$FIXTURE_DIR/secrets.json"
+bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/ec-output" > "$FIXTURE_DIR/log"
+ec="$(find "$FIXTURE_DIR/ec-output" -name 'tls.crt-1.txt')"
+grep -q '^public_key_curve=prime256v1$' "$ec" || fail "Missing EC public key curve"
+grep -q '^signature_algorithm=ecdsa-with-SHA256$' "$ec" || fail "Missing EC signature algorithm"
+
+if bash "$COLLECTOR" -n > "$FIXTURE_DIR/log" 2> "$FIXTURE_DIR/errors"; then
+  fail "Missing namespace must be rejected"
+fi
+if bash "$COLLECTOR" -n ../escape -o "$FIXTURE_DIR/output" \
+  > "$FIXTURE_DIR/log" 2> "$FIXTURE_DIR/errors"; then
+  fail "Invalid namespace must be rejected"
+fi
+
+printf 'PASS: certificate metadata collection\n'
