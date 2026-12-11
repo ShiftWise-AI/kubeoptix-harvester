@@ -29,6 +29,23 @@ PEM_CERT = re.compile(
 PLATFORM_CONFIGMAPS = {"openshift-service-ca.crt", "kube-root-ca.crt"}
 RESOURCE_TYPES = ("secrets", "configmaps", "routes")
 NS_RE = re.compile(r"^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$")
+PQC_ALGORITHM_OIDS = {
+    "2.16.840.1.101.3.4.3.17": "ML-DSA-44",
+    "2.16.840.1.101.3.4.3.18": "ML-DSA-65",
+    "2.16.840.1.101.3.4.3.19": "ML-DSA-87",
+    "2.16.840.1.101.3.4.3.20": "SLH-DSA-SHA2-128s",
+    "2.16.840.1.101.3.4.3.21": "SLH-DSA-SHA2-128f",
+    "2.16.840.1.101.3.4.3.22": "SLH-DSA-SHA2-192s",
+    "2.16.840.1.101.3.4.3.23": "SLH-DSA-SHA2-192f",
+    "2.16.840.1.101.3.4.3.24": "SLH-DSA-SHA2-256s",
+    "2.16.840.1.101.3.4.3.25": "SLH-DSA-SHA2-256f",
+    "2.16.840.1.101.3.4.3.26": "SLH-DSA-SHAKE-128s",
+    "2.16.840.1.101.3.4.3.27": "SLH-DSA-SHAKE-128f",
+    "2.16.840.1.101.3.4.3.28": "SLH-DSA-SHAKE-192s",
+    "2.16.840.1.101.3.4.3.29": "SLH-DSA-SHAKE-192f",
+    "2.16.840.1.101.3.4.3.30": "SLH-DSA-SHAKE-256s",
+    "2.16.840.1.101.3.4.3.31": "SLH-DSA-SHAKE-256f",
+}
 
 
 class Extension(BaseModel):
@@ -251,20 +268,31 @@ def get_extension(cert, oid):
         return None
 
 
-def certificate_metadata(cert, namespace, resource, key, index, cert_format):
-    public_key = cert.public_key()
+def algorithm_name(oid):
+    name = PQC_ALGORITHM_OIDS.get(oid.dotted_string) or oid._name
+    return name if name != "Unknown OID" else None
+
+
+def public_key_algorithm(public_key, oid):
     if isinstance(public_key, rsa.RSAPublicKey):
-        algorithm = "RSA"
-    elif isinstance(public_key, ec.EllipticCurvePublicKey):
-        algorithm = "EC"
-    elif isinstance(public_key, dsa.DSAPublicKey):
-        algorithm = "DSA"
-    elif isinstance(public_key, ed25519.Ed25519PublicKey):
-        algorithm = "Ed25519"
-    elif isinstance(public_key, ed448.Ed448PublicKey):
-        algorithm = "Ed448"
-    else:
-        algorithm = None
+        return "RSA"
+    if isinstance(public_key, ec.EllipticCurvePublicKey):
+        return "EC"
+    if isinstance(public_key, dsa.DSAPublicKey):
+        return "DSA"
+    if isinstance(public_key, ed25519.Ed25519PublicKey):
+        return "Ed25519"
+    if isinstance(public_key, ed448.Ed448PublicKey):
+        return "Ed448"
+    return algorithm_name(oid)
+
+
+def certificate_metadata(cert, namespace, resource, key, index, cert_format):
+    try:
+        public_key = cert.public_key()
+    except UnsupportedAlgorithm:
+        public_key = None
+    algorithm = public_key_algorithm(public_key, cert.public_key_algorithm_oid)
     try:
         signature_hash = cert.signature_hash_algorithm
     except UnsupportedAlgorithm:
@@ -329,10 +357,7 @@ def certificate_metadata(cert, namespace, resource, key, index, cert_format):
         "cryptographic_metadata": {
             "public_key_algorithm": algorithm, "public_key_size": getattr(public_key, "key_size", None),
             "named_curve": public_key.curve.name if isinstance(public_key, ec.EllipticCurvePublicKey) else None,
-            "signature_algorithm": (
-                cert.signature_algorithm_oid._name
-                if cert.signature_algorithm_oid._name != "Unknown OID" else None
-            ),
+            "signature_algorithm": algorithm_name(cert.signature_algorithm_oid),
             "signature_hash_algorithm": (
                 re.sub(r"^SHA(?=1$|2\d+$|5\d+$)", "SHA-", signature_hash.name.upper())
                 if signature_hash else None

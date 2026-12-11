@@ -8,9 +8,11 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
@@ -84,6 +86,51 @@ class CertificateCollectionTests(unittest.TestCase):
         serialized = json.dumps(evidence)
         for sensitive in (self.private_marker, "NEVER_STORE_THIS", "never-save-credential", self.rsa):
             self.assertNotIn(sensitive, serialized)
+
+    def test_post_quantum_public_key_algorithm_is_preserved_from_oid(self):
+        for oid_value, algorithm in (
+            ("2.16.840.1.101.3.4.3.18", "ML-DSA-65"),
+            ("2.16.840.1.101.3.4.3.20", "SLH-DSA-SHA2-128s"),
+        ):
+            with self.subTest(algorithm=algorithm):
+                oid = SimpleNamespace(_name="Unknown OID", dotted_string=oid_value)
+                self.assertEqual(collector.public_key_algorithm(object(), oid), algorithm)
+
+    def test_unsupported_public_key_type_still_collects_certificate_metadata(self):
+        inner = x509.load_pem_x509_certificate(self.rsa.encode())
+
+        class UnsupportedKeyCertificate:
+            public_key_algorithm_oid = SimpleNamespace(
+                _name="Unknown OID",
+                dotted_string="2.16.840.1.101.3.4.3.20",
+            )
+            signature_algorithm_oid = SimpleNamespace(
+                _name="Unknown OID",
+                dotted_string="2.16.840.1.101.3.4.3.20",
+            )
+
+            def __getattr__(self, name):
+                return getattr(inner, name)
+
+            def public_key(self):
+                raise UnsupportedAlgorithm("unsupported public key")
+
+            def verify_directly_issued_by(self, issuer):
+                raise UnsupportedAlgorithm("unsupported signature")
+
+        record = collector.certificate_metadata(
+            UnsupportedKeyCertificate(), "sample", "secrets/slh", "tls.crt", 1, "PEM",
+        )
+
+        self.assertEqual(
+            record["cryptographic_metadata"]["public_key_algorithm"],
+            "SLH-DSA-SHA2-128s",
+        )
+        self.assertEqual(
+            record["cryptographic_metadata"]["signature_algorithm"],
+            "SLH-DSA-SHA2-128s",
+        )
+        self.assertIsNone(record["cryptographic_metadata"]["public_key_size"])
 
     def test_empty_and_failed_collection(self):
         with patch.object(collector, "get_resources", return_value=[]):
