@@ -190,6 +190,15 @@ class QuantumMetadataTests(unittest.TestCase):
         self.assertEqual(summary["hndl"]["status"], "not_assessed")
         self.assertFalse(summary["hndl"]["sensitivity_inferred_from_certificate_metadata"])
 
+        documented = [{
+            "category": category, "subject": category, "status": "documented",
+            "source": "operator", "observed_at": "2026-01-02T03:04:05Z",
+            "details": {"result": "documented"}, "references": [],
+        } for category in ("clients", "servers", "tls_libraries", "pki")]
+        report, _ = metadata.collect("app", {}, False, documented, certificates)
+        self.assertEqual(report["readiness_summary"]["required_validation_coverage_percent"], 0.0)
+        self.assertEqual(report["readiness_summary"]["status"], "insufficient_metadata")
+
         evidence = [
             {"category": category, "subject": category, "status": "passed",
              "source": "operator", "observed_at": "2026-01-02T03:04:05Z",

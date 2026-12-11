@@ -11,6 +11,21 @@ import subprocess
 import sys
 import tempfile
 
+try:
+    from certificate_assessment import (
+        ASSESSMENT_ENGINE_VERSION,
+        CRYPTOGRAPHIC_RULES_VERSION,
+        deduplicate_certificates,
+        enrich_certificate,
+    )
+except ModuleNotFoundError:
+    from src.certificate_assessment import (
+        ASSESSMENT_ENGINE_VERSION,
+        CRYPTOGRAPHIC_RULES_VERSION,
+        deduplicate_certificates,
+        enrich_certificate,
+    )
+
 
 ANNOTATION_PREFIX = "harvester.kubeoptix.io/"
 FIELDS = ("data_classification", "confidentiality_years")
@@ -132,6 +147,9 @@ def certificate_evidence(path, namespace):
             raise ValueError("invalid certificate metadata file")
         fields = {name: None for name in field_names.values()}
         fields["sha256_fingerprint"] = None
+        fields["certificate_version"] = None
+        fields["public_key_oid"] = None
+        fields["signature_algorithm_oid"] = None
         fields["extensions"] = {}
         current_extension = None
         for line in item.read_text(encoding="utf-8").splitlines():
@@ -166,8 +184,51 @@ def certificate_evidence(path, namespace):
         if fields["namespace"] != namespace:
             raise ValueError(f"certificate namespace does not match in {item}")
         fields["path"] = str(item)
-        certificates.append(fields)
-    return {"status": "collected", "certificates": certificates}
+        certificates.append(enrich_certificate(fields))
+    unique_certificates = deduplicate_certificates(certificates)
+    quantum_counts = {}
+    legacy_counts = {}
+    algorithm_counts = {}
+    for certificate in unique_certificates:
+        quantum = certificate["quantum_assessment"]["classification"]
+        legacy = certificate["legacy_assessment"]["classification"]
+        algorithm = certificate["cryptographic_metadata"]["public_key_algorithm"]
+        quantum_counts[quantum] = quantum_counts.get(quantum, 0) + 1
+        legacy_counts[legacy] = legacy_counts.get(legacy, 0) + 1
+        algorithm_counts[algorithm] = algorithm_counts.get(algorithm, 0) + 1
+    total = len(unique_certificates)
+    identified = sum(
+        1 for certificate in unique_certificates
+        if certificate["cryptographic_metadata"]["public_key_algorithm"] != "UNKNOWN"
+    )
+    return {
+        "status": "collected",
+        "certificates": certificates,
+        "unique_certificates": unique_certificates,
+        "duplicate_certificate_count": len(certificates) - len(unique_certificates),
+        "collection_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "assessment_engine_version": ASSESSMENT_ENGINE_VERSION,
+        "cryptographic_rules_version": CRYPTOGRAPHIC_RULES_VERSION,
+        "summary": {
+            "total_certificates": total,
+            "valid_certificates": sum(c["validity"]["is_valid"] for c in unique_certificates),
+            "expired_certificates": sum(c["validity"]["is_expired"] for c in unique_certificates),
+            "expiring_within_7_days": sum(c["validity"]["expiration_status"] == "EXPIRING_CRITICAL" for c in unique_certificates),
+            "expiring_within_30_days": sum(c["validity"]["expiration_status"] in ("EXPIRING_CRITICAL", "EXPIRING_HIGH") for c in unique_certificates),
+            "expiring_within_60_days": sum(c["validity"]["expiration_status"] in ("EXPIRING_CRITICAL", "EXPIRING_HIGH", "EXPIRING_MEDIUM") for c in unique_certificates),
+            "expiring_within_90_days": sum(c["validity"]["expiration_status"] in ("EXPIRING_CRITICAL", "EXPIRING_HIGH", "EXPIRING_MEDIUM", "EXPIRING_LOW") for c in unique_certificates),
+            "legacy_certificates": sum(c["legacy_assessment"]["classification"] != "NOT_LEGACY" for c in unique_certificates),
+            "quantum_vulnerable_certificates": quantum_counts.get("QUANTUM_VULNERABLE", 0),
+            "quantum_safe_certificates": quantum_counts.get("QUANTUM_SAFE", 0),
+            "hybrid_certificates": quantum_counts.get("QUANTUM_HYBRID", 0),
+            "unknown_certificates": quantum_counts.get("QUANTUM_UNKNOWN", 0),
+            "algorithm_identification_percent": round(100 * identified / total, 1) if total else 0.0,
+            "validated_chain_percent": 0.0,
+            "grouped_by_algorithm": algorithm_counts,
+            "grouped_by_quantum_classification": quantum_counts,
+            "grouped_by_legacy_classification": legacy_counts,
+        },
+    }
 
 
 def declared_evidence(kind, obj, declarations):

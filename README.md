@@ -128,6 +128,13 @@ Only metadata is written: subject, issuer, serial number, validity dates,
 SHA-256 fingerprint, public-key and signature algorithms, key details and curve
 when available, and certificate extensions (SAN, constraints, key usage and key
 identifiers when present), with the source namespace, resource, and key.
+
+The TLS migration report includes versioned validity, legacy-cryptography and
+quantum-resistance assessments. Classifications distinguish certificate-level
+PQC from TLS protocol-level key exchange. Unsupported algorithms and incomplete
+issuer/chain metadata remain `QUANTUM_UNKNOWN`; ML-KEM values are not treated
+as certificate signature algorithms. Duplicate certificates retain all source
+references and are available in `unique_certificates`.
 Source objects are read into memory;
 no certificate PEM, private key, or source manifest is saved or logged.
 Certificates in pod files, remote endpoints, DER, or PKCS#12 are not scanned.

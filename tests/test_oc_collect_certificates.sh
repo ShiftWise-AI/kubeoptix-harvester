@@ -95,6 +95,7 @@ mkdir "$FIXTURE_DIR/collectors"
 mkdir "$FIXTURE_DIR/src"
 cp "$ROOT/collectors/oc_collect_certificates.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
 printf '{"items":[]}\n' > "$FIXTURE_DIR/pods.json"
 sed "s|fixed_output_dir=\"/app/data/assessment\"|fixed_output_dir=\"$FIXTURE_DIR/integrated\"|" \
   "$ROOT/collectors/oc_collect_namespace.sh" > "$FIXTURE_DIR/collectors/oc_collect_namespace.sh"
