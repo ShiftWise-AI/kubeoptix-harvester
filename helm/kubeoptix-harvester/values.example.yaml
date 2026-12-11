@@ -57,7 +57,7 @@ persistence:
   name: harvester-app-data
   storageClassName: ""
   accessModes:
-    - ReadWriteOnce
+    - ReadWriteMany
   size: 10Gi
   mountPath: /app/data
 

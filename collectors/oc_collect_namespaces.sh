@@ -7,8 +7,9 @@ Usage:
   oc_collect_namespaces.sh
 
 Description:
-  Lists namespaces as JSON, excluding default and names starting with
-  openshift- or kube-. Does not restrict collection of explicit namespaces.
+  Lists namespaces as JSON, excluding default, openshift, hostpath-provisioner,
+  and names starting with openshift- or kube-. Does not restrict collection of
+  explicit namespaces.
 EOF
 }
 
@@ -39,7 +40,7 @@ for item in items:
   if (
     isinstance(name, str)
     and name
-    and name != "default"
+    and name not in ("default", "openshift", "hostpath-provisioner")
     and not name.startswith(("openshift-", "kube-"))
   ):
     namespaces.append(name)

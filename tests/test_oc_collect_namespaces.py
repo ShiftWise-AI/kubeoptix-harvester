@@ -46,11 +46,13 @@ class NamespaceListingTests(unittest.TestCase):
             "gitops", "openshift-gitops", "rhbk", "openshift-rhbk",
             "kube-public", "kube-node-lease", "openshift-", "kube-",
             "default-app", "my-openshift-app", "my-kube-app",
-            "openshift", "kube",
+            "openshift", "hostpath-provisioner", "hostpath-provisioner-app",
+            "kube",
         ])
         expected = [
             "app-a", "gitops", "rhbk", "default-app",
-            "my-openshift-app", "my-kube-app", "openshift", "kube",
+            "my-openshift-app", "my-kube-app", "hostpath-provisioner-app",
+            "kube",
         ]
         self.assertEqual(payload, {
             "status": "ok", "count": len(expected), "namespaces": expected,
@@ -58,7 +60,10 @@ class NamespaceListingTests(unittest.TestCase):
 
     def test_all_namespaces_filtered(self):
         self.assertEqual(
-            self.list_namespaces(["default", "openshift-monitoring", "kube-system"]),
+            self.list_namespaces([
+                "default", "openshift", "openshift-monitoring",
+                "kube-system", "hostpath-provisioner",
+            ]),
             {"status": "ok", "count": 0, "namespaces": []},
         )
 

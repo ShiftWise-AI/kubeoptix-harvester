@@ -333,8 +333,9 @@ curl http://localhost:8000/namespaces
 ```
 
 The response contains `status`, `count`, and a string array named `namespaces`.
-Both this endpoint and `oc_collect_namespaces.sh` exclude `default` and names
-starting with `openshift-` or `kube-`. The count reflects the filtered list.
+Both this endpoint and `oc_collect_namespaces.sh` exclude `default`,
+`openshift`, `hostpath-provisioner`, and names starting with `openshift-` or
+`kube-`. The count reflects the filtered list.
 This name-based filter also hides applications using those prefixes, including
 `openshift-gitops`. It applies only to listing: explicitly requested namespaces
 can still be collected, and the CLI default remains unchanged.
@@ -436,6 +437,7 @@ Useful environment variables are `RELEASE`, `NS`, `CHART_PATH`, `WAIT_TIMEOUT`, 
 | `build.source.gitRef` | `feature/ocp` | Git branch or ref |
 | `service.api.port` | `8000` | Service port |
 | `persistence.size` | `10Gi` | PVC capacity |
+| `persistence.accessModes` | `ReadWriteMany` | PVC access mode; requires a storage backend that supports RWX |
 | `persistence.mountPath` | `/app/data` | Application data mount |
 | `scalePolicy.maxReplicas` | `1` | Maximum replicas configured by the chart policy |
 | `podEnv.HOME` | `/tmp` | Writable home directory in the container |
