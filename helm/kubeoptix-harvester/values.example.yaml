@@ -38,6 +38,7 @@ serviceAccount:
 rbac:
   createClusterRoleBinding: true
   clusterRoleName: cluster-reader
+  createSecretReader: true
 
 service:
   api:

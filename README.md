@@ -223,6 +223,8 @@ helm upgrade --install kubeoptix-harvester ./helm/kubeoptix-harvester \
 
 The chart can create the namespace, `ImageStream`, `BuildConfig`, service account, optional `ClusterRoleBinding`, `StatefulSet`, `Service`, and PVC. Set `build.sourceSecret.create=true` and provide the Git username/token when the source repository is private.
 
+For certificate collection, the chart grants the service account permission to list Secrets in all namespaces. Listing Secrets exposes their contents across the cluster; grant this access only where authorized. Set `rbac.createSecretReader=false` to disable the grant. The installing user must be allowed to create ClusterRoles and ClusterRoleBindings and grant this permission cluster-wide.
+
 ### Installation helper
 
 `install.sh` requires a values file, validates `oc` and Helm, creates the target namespace when needed, installs the build resources, starts and waits for an OpenShift build, deploys the workload, waits for the StatefulSet rollout, and performs cleanup of completed builds, completed pods, unused release ConfigMaps, and unused release Secrets.
@@ -241,6 +243,7 @@ Useful environment variables are `RELEASE`, `NS`, `CHART_PATH`, `WAIT_TIMEOUT`, 
 | Setting | Example default | Purpose |
 |---|---|---|
 | `namespace.name` | `shiftwise-ai` | OpenShift project/namespace |
+| `rbac.createSecretReader` | `true` | Grant permission to list Secrets across all namespaces |
 | `build.enabled` | `true` | Creates the ImageStream and BuildConfig |
 | `build.source.gitUri` | Repository URL | Git source for the build |
 | `build.source.gitRef` | `feature/ocp` | Git branch or ref |
