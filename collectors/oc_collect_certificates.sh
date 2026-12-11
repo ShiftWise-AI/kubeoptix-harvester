@@ -50,6 +50,11 @@ collect_headers() {
           -nameopt RFC2253 -subject -issuer -serial -dates -sha256 -fingerprint \
           -ext subjectAltName,basicConstraints,keyUsage,extendedKeyUsage,subjectKeyIdentifier,authorityKeyIdentifier 2>/dev/null)" &&
           details="$(printf '%s' "$pem" | openssl x509 -noout -text 2>/dev/null | awk '
+            /Version:/ && !version {
+              sub(/^[[:space:]]*Version:[[:space:]]*/, "")
+              print "certificate_version=" $0
+              version = 1
+            }
             !signature && /Signature Algorithm:/ {
               sub(/^[[:space:]]*Signature Algorithm:[[:space:]]*/, "")
               print "signature_algorithm=" $0
@@ -57,6 +62,7 @@ collect_headers() {
             }
             /Public Key Algorithm:/ {
               sub(/^[[:space:]]*Public Key Algorithm:[[:space:]]*/, "")
+              ec = ($0 ~ /(ecPublicKey|ECDSA| EC | EC$)/)
               print "public_key_algorithm=" $0
               key = 1
               next
@@ -67,7 +73,8 @@ collect_headers() {
             }
             key && /ASN1 OID:/ {
               sub(/^[[:space:]]*ASN1 OID:[[:space:]]*/, "")
-              print "public_key_curve=" $0
+              print "public_key_oid=" $0
+              if (ec) print "public_key_curve=" $0
               key = 0
             }
             key && /X509v3 extensions:|Signature Algorithm:/ { key = 0 }

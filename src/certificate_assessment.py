@@ -42,7 +42,7 @@ def parse_openssl_datetime(value):
 
 def normalize_algorithm(value):
     if not isinstance(value, str) or not value.strip():
-        return "UNKNOWN"
+        return None
     normalized = re.sub(r"[\s_-]+", "-", value.strip().upper())
     normalized = normalized.replace("WITH-", "WITH")
     aliases = {
@@ -50,6 +50,10 @@ def normalize_algorithm(value):
         "ED448": "Ed448",
         "ECDSA-WITH-SHA256": "ECDSA",
         "RSA-WITH-SHA256": "RSA",
+        "RSAENCRYPTION": "RSA",
+        "EC": "ECDSA",
+        "ID-ECPUBLICKEY": "ECDSA",
+        "DSAENCRYPTION": "DSA",
     }
     if normalized in aliases:
         return aliases[normalized]
@@ -128,8 +132,8 @@ def validity_assessment(fields, now=None, thresholds=None):
 
 
 def quantum_assessment(subject_algorithm, signature_algorithm, signature_hash=None):
-    subject = normalize_algorithm(subject_algorithm)
-    signature = normalize_algorithm(signature_algorithm)
+    subject = normalize_algorithm(subject_algorithm) or "UNKNOWN"
+    signature = normalize_algorithm(signature_algorithm) or "UNKNOWN"
     hybrid = any(token in subject.upper() or token in signature.upper()
                  for token in ("HYBRID", "COMPOSITE"))
     subject_pqc = subject.upper().startswith(("ML-DSA", "SLH-DSA", "LMS", "HSS", "XMSS"))
@@ -226,8 +230,10 @@ def legacy_assessment(fields, validity, public_key_size):
 
 
 def enrich_certificate(fields, now=None):
-    public_key_algorithm = normalize_algorithm(fields.get("public_key_algorithm"))
-    signature_algorithm = normalize_algorithm(fields.get("signature_algorithm"))
+    public_key_algorithm_raw = fields.get("public_key_algorithm")
+    signature_algorithm_raw = fields.get("signature_algorithm")
+    public_key_algorithm = normalize_algorithm(public_key_algorithm_raw)
+    normalized_signature_algorithm = normalize_algorithm(signature_algorithm_raw)
     public_key_size = parse_key_size(fields.get("public_key_details"))
     validity = validity_assessment(fields, now=now)
     sha = fields.get("sha256_fingerprint")
@@ -267,8 +273,8 @@ def enrich_certificate(fields, now=None):
         "cryptographic_metadata": {
             "public_key_algorithm": public_key_algorithm,
             "public_key_size": public_key_size,
-            "signature_algorithm": signature_algorithm,
-            "signature_hash_algorithm": signature_hash(signature_algorithm),
+            "signature_algorithm": signature_algorithm_raw,
+            "signature_hash_algorithm": signature_hash(signature_algorithm_raw),
             "named_curve": fields.get("public_key_curve"),
             "public_key_oid": fields.get("public_key_oid"),
             "signature_algorithm_oid": fields.get("signature_algorithm_oid"),
@@ -278,9 +284,9 @@ def enrich_certificate(fields, now=None):
             "path_length_constraint": None,
         },
         "quantum_assessment": quantum_assessment(
-            public_key_algorithm,
-            signature_algorithm,
-            signature_hash(signature_algorithm),
+            public_key_algorithm_raw,
+            signature_algorithm_raw,
+            signature_hash(signature_algorithm_raw),
         ),
         "legacy_assessment": legacy_assessment(fields, validity, public_key_size),
         "workload_associations": [],

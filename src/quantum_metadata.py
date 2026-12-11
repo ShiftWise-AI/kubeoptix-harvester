@@ -133,6 +133,8 @@ def certificate_evidence(path, namespace):
         "serial": "serial", "notBefore": "not_before", "notAfter": "not_after",
         "signature_algorithm": "signature_algorithm", "public_key_algorithm": "public_key_algorithm",
         "public_key_details": "public_key_details", "public_key_curve": "public_key_curve",
+        "certificate_version": "certificate_version", "public_key_oid": "public_key_oid",
+        "signature_algorithm_oid": "signature_algorithm_oid",
     }
     extensions = {
         "X509v3 Subject Alternative Name": "subject_alternative_name",
@@ -283,6 +285,77 @@ def readiness_summary(evidence, routes, pods):
     }
 
 
+def workload_associations(namespace, routes, pods, certificates):
+    route_names = {route["metadata"]["name"] for route in routes}
+    pod_secret_references = {}
+    pod_configmap_references = {}
+    for pod in pods:
+        pod_name = pod["metadata"]["name"]
+        spec = pod.get("spec") or {}
+        for volume in spec.get("volumes") or []:
+            secret = volume.get("secret") or {}
+            if secret.get("secretName"):
+                pod_secret_references.setdefault(secret["secretName"], set()).add(pod_name)
+            configmap = volume.get("configmap") or {}
+            if configmap.get("name"):
+                pod_configmap_references.setdefault(configmap["name"], set()).add(pod_name)
+        for container_key in ("containers", "initContainers", "ephemeralContainers"):
+            for container in spec.get(container_key) or []:
+                for env in container.get("env") or []:
+                    value_from = env.get("valueFrom") or {}
+                    secret_ref = value_from.get("secretKeyRef") or {}
+                    if secret_ref.get("name"):
+                        pod_secret_references.setdefault(secret_ref["name"], set()).add(pod_name)
+                    configmap_ref = value_from.get("configMapKeyRef") or {}
+                    if configmap_ref.get("name"):
+                        pod_configmap_references.setdefault(configmap_ref["name"], set()).add(pod_name)
+                for env_from in container.get("envFrom") or []:
+                    secret_ref = env_from.get("secretRef") or {}
+                    if secret_ref.get("name"):
+                        pod_secret_references.setdefault(secret_ref["name"], set()).add(pod_name)
+                    configmap_ref = env_from.get("configMapRef") or {}
+                    if configmap_ref.get("name"):
+                        pod_configmap_references.setdefault(configmap_ref["name"], set()).add(pod_name)
+
+    for certificate in certificates:
+        source = certificate.get("certificate_source") or {}
+        associations = []
+        sources = certificate.get("sources") or [source]
+        for source in sources:
+            kind = source.get("resource_kind")
+            name = source.get("resource_name")
+            if kind == "routes" and name in route_names:
+                associations.append({
+                    "namespace": namespace,
+                    "resource_kind": "route",
+                    "resource_name": name,
+                    "association_type": "configured_in_route",
+                    "evidence": "Route manifest contains TLS certificate metadata",
+                    "inferred": False,
+                })
+            if kind == "secrets":
+                for pod_name in sorted(pod_secret_references.get(name, ())):
+                    associations.append({
+                        "namespace": namespace,
+                        "resource_kind": "pod",
+                        "resource_name": pod_name,
+                        "association_type": "secret_referenced_by_pod",
+                        "evidence": f"Pod manifest references Secret/{name}",
+                        "inferred": False,
+                    })
+            if kind == "configmaps":
+                for pod_name in sorted(pod_configmap_references.get(name, ())):
+                    associations.append({
+                        "namespace": namespace,
+                        "resource_kind": "pod",
+                        "resource_name": pod_name,
+                        "association_type": "configmap_referenced_by_pod",
+                        "evidence": f"Pod manifest references ConfigMap/{name}",
+                        "inferred": False,
+                    })
+        certificate["workload_associations"] = associations
+
+
 def probe_tls(host, port=443):
     if not isinstance(host, str) or not HOSTNAME.fullmatch(host):
         return {"status": "invalid_host", "protocol": None, "cipher": None, "key_exchange": None,
@@ -359,6 +432,11 @@ def collect(namespace, declarations, active, evidence=None, certificates=None):
             "name": name, "containers": containers,
             "hndl_declarations": declared_evidence("pod", pod, declarations),
         })
+    if certificates is not None:
+        certificate_items = certificates.get("certificates", []) if isinstance(certificates, dict) else []
+        workload_associations(namespace, routes, pods, certificate_items)
+        unique_items = certificates.get("unique_certificates", []) if isinstance(certificates, dict) else []
+        workload_associations(namespace, routes, pods, unique_items)
     unused = set(declarations) - used
     if unused:
         raise ValueError("declarations refer to resources not found: " +
