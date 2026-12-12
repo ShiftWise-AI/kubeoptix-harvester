@@ -7,7 +7,9 @@ Usage:
   oc_collect_namespaces.sh
 
 Description:
-  Captures all OpenShift namespaces and prints a JSON document to stdout.
+  Lists namespaces as JSON, excluding default, openshift, hostpath-provisioner,
+  and names starting with openshift- or kube-. Does not restrict collection of
+  explicit namespaces.
 EOF
 }
 
@@ -35,7 +37,12 @@ namespaces = []
 for item in items:
   metadata = item.get("metadata", {}) if isinstance(item, dict) else {}
   name = metadata.get("name")
-  if isinstance(name, str) and name:
+  if (
+    isinstance(name, str)
+    and name
+    and name not in ("default", "openshift", "hostpath-provisioner")
+    and not name.startswith(("openshift-", "kube-"))
+  ):
     namespaces.append(name)
 
 json.dump(
