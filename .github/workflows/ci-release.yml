@@ -36,7 +36,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -shellcheck= -ignore '^unexpected key "queue" for "concurrency" section\.' .github/workflows/*.yml
       - name: Test release automation
-        run: python -m unittest discover -s tests -v
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests -v
       - name: Compile Python
         run: python -m compileall -q src
       - name: Validate shell syntax
@@ -140,6 +142,7 @@ jobs:
         run: python scripts/ci_release.py reserve --source "$SOURCE"
       - name: Test exact versioned source
         run: |
+          python -m pip install -r requirements.txt
           python -m unittest discover -s tests -v
           python -m compileall -q src
           for script in run.sh run-ocp.sh install.sh collectors/*.sh tests/*.sh; do bash -n "$script"; done
