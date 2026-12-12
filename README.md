@@ -370,6 +370,23 @@ curl -X DELETE http://localhost:8000/assessment
 
 `GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment` and returns `404` before that directory exists. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
 
+### Download collected files
+
+```bash
+curl -f -o assessment.zip http://localhost:8000/assessment/download
+```
+
+`GET /assessment/download` returns a ZIP rooted at `assessment/`, or `404` if
+the directory does not exist and `409` while a collection is running. It does
+not modify the collected files. Secret manifests and `secrets` directories are
+excluded; recognized secret values and private PEM keys are redacted. Incomplete
+private PEM keys, symbolic links, binary files and non-UTF-8 files are excluded.
+Public certificates and certificate metadata remain in the archive.
+
+Sanitization is best effort, not a guarantee: logs, manifests, encoded values,
+and other fields can still contain secrets or private keys. Review the archive
+before sharing it and restrict access to the API.
+
 ## Local Development
 
 Install dependencies and start the API:
