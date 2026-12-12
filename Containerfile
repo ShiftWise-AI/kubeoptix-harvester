@@ -18,6 +18,7 @@ RUN curl --fail --silent --show-error --location \
             golang.org/x/net@v0.62.0 github.com/go-jose/go-jose/v4@v4.1.6 \
             github.com/klauspost/compress@v1.20.2 \
             github.com/go-git/go-git/v5@v5.19.2 github.com/go-git/go-billy/v5@v5.9.0 \
+            github.com/go-openapi/swag/yamlutils@v0.27.1 \
             google.golang.org/grpc@v1.83.2; then exit 0; fi; \
         if [ "$attempt" -eq 3 ]; then exit 1; fi; \
         echo "Go dependency resolution failed; retrying (attempt $((attempt + 1))/3)"; \
