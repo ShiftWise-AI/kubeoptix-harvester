@@ -427,7 +427,7 @@ The chart can create the namespace, `ImageStream`, `BuildConfig`, service accoun
 
 ### Installation helper
 
-`install.sh` requires a values file, validates `oc` and Helm, creates the target namespace when needed, installs the build resources, starts and waits for an OpenShift build, deploys the workload, waits for the StatefulSet rollout, and performs cleanup of completed builds, completed pods, unused release ConfigMaps, and unused release Secrets.
+`install.sh` requires a values file, validates `oc` and Helm, creates the target namespace when needed, installs the build resources, starts and waits for an OpenShift build, deploys the workload, explicitly restarts the StatefulSet to apply the newly built image even when its tag is unchanged, waits for the rollout, and performs cleanup of completed builds, completed pods, unused release ConfigMaps, and unused release Secrets. Build, restart, or rollout failures stop the installation before cleanup.
 
 ```bash
 ./install.sh -f ./helm/kubeoptix-harvester/values.example.yaml
