@@ -34,9 +34,9 @@ def allowed_pr(pr):
         return False
     source = head.get("ref", "")
     if base.get("ref") == "develop":
-        return bool(re.fullmatch(r"(?:feature|fix)/[^\s]+", source))
+        return bool(re.fullmatch(r"(?:feature|fix|copilot)/[^\s]+", source))
     if base.get("ref") == "main":
-        return source == "develop" or bool(re.fullmatch(r"fix/[^\s]+", source))
+        return source == "develop" or bool(re.fullmatch(r"(?:fix|copilot)/[^\s]+", source))
     return False
 
 
