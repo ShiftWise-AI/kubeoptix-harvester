@@ -52,6 +52,45 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.operator_image("unexpected contract", reference)
 
+    def test_operator_default_image_test_is_updated_strictly(self):
+        original = '\twantImage := "quay.io/parraes/kubeoptix-harvester:1.0.0"\n'
+        reference = release.IMAGE + ":1.0.8@sha256:" + "a" * 64
+        updated = release.operator_test_image(original, reference)
+        self.assertEqual(updated, f'\twantImage := "{reference}"\n')
+        self.assertEqual(release.operator_test_image(updated, reference), updated)
+        for invalid in ("unexpected contract", original + original,
+                        '\twantImage := "quay.io/parraes/other:1.0.0"\n'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                release.operator_test_image(invalid, reference)
+
+    def test_operator_update_validates_and_commits_image_and_test(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            operands = root / "internal/operands"
+            operands.mkdir(parents=True)
+            (operands / "settings.go").write_text(
+                '\t\tHarvesterImage: registryImage(constants.HarvesterName),\n'
+            )
+            (operands / "settings_test.go").write_text(
+                '\twantImage := "quay.io/parraes/kubeoptix-harvester:1.0.0"\n'
+            )
+            changed = "internal/operands/settings.go\ninternal/operands/settings_test.go"
+
+            def fake_run(*args, **kwargs):
+                return changed if args[:3] == ("git", "diff", "--name-only") else ""
+
+            with patch.object(release, "run", side_effect=fake_run) as run, \
+                    patch.object(release.subprocess, "run") as go_test, \
+                    patch.object(release, "api", return_value=[]):
+                release.update_operator("1.0.8", "sha256:" + "a" * 64, directory)
+
+            reference = release.IMAGE + ":1.0.8@sha256:" + "a" * 64
+            self.assertIn(reference, (operands / "settings.go").read_text())
+            self.assertIn(reference, (operands / "settings_test.go").read_text())
+            self.assertFalse((operands / "ci_harvester_release_test.go").exists())
+            go_test.assert_called_once_with(["go", "test", "./internal/operands"], cwd=root, check=True)
+            run.assert_any_call("git", "add", *changed.splitlines(), cwd=root)
+
     def test_release_reservation_retries_from_a_fresh_checkout(self):
         previous = Path.cwd()
         with tempfile.TemporaryDirectory() as directory:
