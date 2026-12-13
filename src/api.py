@@ -3,14 +3,19 @@
 import json
 import logging
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import zipfile
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
+from starlette.responses import FileResponse
 import uvicorn
 
 
@@ -53,10 +58,32 @@ class NamespacesResponse(BaseModel):
     namespaces: list[str]
 
 
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    detail: ErrorDetail
+
+
 ASSESSMENT_DIR = Path("/app/data/assessment")
 NAMESPACES_SCRIPT = "/app/collectors/oc_collect_namespaces.sh"
 collection_state = {"progress": 0, "running": False}
 collection_state_lock = threading.Lock()
+
+ASSESSMENT_COLLECTION_RUNNING = "ASSESSMENT_COLLECTION_RUNNING"
+ASSESSMENT_NOT_FOUND = "ASSESSMENT_NOT_FOUND"
+ASSESSMENT_INVALID_PATH = "ASSESSMENT_INVALID_PATH"
+ASSESSMENT_EMPTY = "ASSESSMENT_EMPTY"
+ASSESSMENT_DOWNLOAD_FAILED = "ASSESSMENT_DOWNLOAD_FAILED"
+
+DOWNLOAD_ERROR_RESPONSES = {
+    404: {"model": ErrorResponse},
+    409: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+    500: {"model": ErrorResponse},
+}
 
 
 def update_collection_progress(progress: int) -> None:
@@ -176,6 +203,62 @@ def build_tree(path: Path) -> dict:
     }
 
 
+def raise_api_error(status_code: int, code: str, message: str) -> None:
+    raise HTTPException(
+        status_code=status_code,
+        detail={
+            "code": code,
+            "message": message,
+        },
+    )
+
+
+def remove_temporary_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Failed to remove temporary assessment archive: %s", path)
+
+
+def assessment_files(root: Path) -> list[Path]:
+    files: list[Path] = []
+    for current_root, directory_names, file_names in os.walk(root, followlinks=False):
+        current_path = Path(current_root)
+        directory_names[:] = [
+            name for name in directory_names if not (current_path / name).is_symlink()
+        ]
+        files.extend(
+            current_path / name
+            for name in file_names
+            if not (current_path / name).is_symlink()
+            and (current_path / name).is_file()
+        )
+    return files
+
+
+def create_assessment_archive(root: Path, files: list[Path]) -> Path:
+    with tempfile.NamedTemporaryFile(
+        prefix="kubeoptix-assessment-",
+        suffix=".zip",
+        delete=False,
+    ) as temporary_file:
+        archive_path = Path(temporary_file.name)
+
+    try:
+        with zipfile.ZipFile(
+            archive_path,
+            mode="w",
+            compression=zipfile.ZIP_DEFLATED,
+        ) as archive:
+            for file_path in files:
+                archive.write(file_path, file_path.relative_to(root))
+    except Exception:
+        remove_temporary_file(archive_path)
+        raise
+
+    return archive_path
+
+
 @app.get("/assessment", response_model=dict, tags=["collector"])
 def assessment_tree():
     """Return the assessment directory tree."""
@@ -191,6 +274,61 @@ def assessment_tree():
             detail=f"ASSESSMENT_DIR is not a directory: {ASSESSMENT_DIR}",
         )
     return build_tree(root)
+
+
+@app.get(
+    "/assessment/download",
+    tags=["collector"],
+    responses=DOWNLOAD_ERROR_RESPONSES,
+)
+def download_assessment() -> FileResponse:
+    with collection_state_lock:
+        if collection_state["running"]:
+            raise_api_error(
+                409,
+                ASSESSMENT_COLLECTION_RUNNING,
+                "Assessment download is unavailable while a collection is running",
+            )
+
+        if not ASSESSMENT_DIR.exists():
+            raise_api_error(
+                404,
+                ASSESSMENT_NOT_FOUND,
+                f"Assessment directory not found: {ASSESSMENT_DIR}",
+            )
+
+        if not ASSESSMENT_DIR.is_dir():
+            raise_api_error(
+                500,
+                ASSESSMENT_INVALID_PATH,
+                f"Assessment path is not a directory: {ASSESSMENT_DIR}",
+            )
+
+        files = assessment_files(ASSESSMENT_DIR)
+        if not files:
+            raise_api_error(
+                422,
+                ASSESSMENT_EMPTY,
+                "Assessment directory contains no files to download",
+            )
+
+        try:
+            archive_path = create_assessment_archive(ASSESSMENT_DIR, files)
+        except Exception:
+            logger.exception("Failed to create assessment archive")
+            raise_api_error(
+                500,
+                ASSESSMENT_DOWNLOAD_FAILED,
+                "Failed to create assessment archive",
+            )
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return FileResponse(
+        path=archive_path,
+        media_type="application/zip",
+        filename=f"assessment-{timestamp}.zip",
+        background=BackgroundTask(remove_temporary_file, archive_path),
+    )
 
 
 @app.get("/health", tags=["infra"])
@@ -250,28 +388,36 @@ def list_namespaces() -> NamespacesResponse:
 
 @app.delete("/assessment", response_model=CleanupResponse, tags=["collector"])
 def cleanup_assessment_data() -> CleanupResponse:
-    if not ASSESSMENT_DIR.exists():
-        return CleanupResponse(
-            status="ok",
-            message="Assessment directory does not exist; nothing to clean",
-            deleted_items=0,
-        )
+    with collection_state_lock:
+        if collection_state["running"]:
+            raise_api_error(
+                409,
+                ASSESSMENT_COLLECTION_RUNNING,
+                "Assessment data cannot be removed while a collection is running",
+            )
 
-    if not ASSESSMENT_DIR.is_dir():
-        raise HTTPException(status_code=500, detail="/app/data/assessment is not a directory")
+        if not ASSESSMENT_DIR.exists():
+            return CleanupResponse(
+                status="ok",
+                message="Assessment directory does not exist; nothing to clean",
+                deleted_items=0,
+            )
 
-    deleted_items = 0
+        if not ASSESSMENT_DIR.is_dir():
+            raise HTTPException(status_code=500, detail="/app/data/assessment is not a directory")
 
-    try:
-        for child in ASSESSMENT_DIR.iterdir():
-            if child.is_dir():
-                shutil.rmtree(child)
-            else:
-                child.unlink()
-            deleted_items += 1
-    except Exception as exc:
-        logger.exception("Error while cleaning assessment data")
-        raise HTTPException(status_code=500, detail=f"failed to clean assessment data: {exc}") from exc
+        deleted_items = 0
+
+        try:
+            for child in ASSESSMENT_DIR.iterdir():
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+                deleted_items += 1
+        except Exception as exc:
+            logger.exception("Error while cleaning assessment data")
+            raise HTTPException(status_code=500, detail=f"failed to clean assessment data: {exc}") from exc
 
     return CleanupResponse(
         status="ok",

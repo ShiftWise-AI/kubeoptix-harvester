@@ -281,6 +281,8 @@ helm upgrade --install "$RELEASE" "$CHART_PATH" \
 
 STATEFULSET_NAME="$(oc get statefulset -n "$NS" -l app.kubernetes.io/instance="$RELEASE" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
 if [[ -n "$STATEFULSET_NAME" ]]; then
+  echo "[INFO] Rolling out the StatefulSet with the newly built image..."
+  oc rollout restart "statefulset/$STATEFULSET_NAME" -n "$NS"
   oc rollout status "statefulset/$STATEFULSET_NAME" -n "$NS" --timeout="$WAIT_TIMEOUT"
 else
   echo "[ERROR] No StatefulSet found for release '$RELEASE' in namespace '$NS'."
