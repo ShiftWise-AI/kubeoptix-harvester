@@ -450,6 +450,40 @@ curl -X DELETE http://localhost:8000/assessment
 
 `GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment` and returns `404` before that directory exists. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
 
+### Download collected files
+
+```bash
+curl -fOJ http://localhost:8000/assessment/download
+```
+
+`GET /assessment/download` returns a ZIP snapshot containing all collected
+files. The response is `application/zip` and uses a timestamped
+`assessment-<timestamp>.zip` filename. The archive is removed from temporary
+storage after the response is sent.
+
+The download is unavailable when a collection is running, when the assessment
+directory does not exist, or when it contains no regular files. Dashboard
+clients should inspect `detail.code` in non-2xx responses:
+
+| HTTP status | Error code | Dashboard action |
+| --- | --- | --- |
+| `409` | `ASSESSMENT_COLLECTION_RUNNING` | Keep polling `/collect/status`; enable download after the collection finishes. |
+| `404` | `ASSESSMENT_NOT_FOUND` | Ask the user to start a collection. |
+| `422` | `ASSESSMENT_EMPTY` | Show that the dump has no downloadable content. |
+| `500` | `ASSESSMENT_INVALID_PATH` | Show a configuration error; `/app/data/assessment` is not a directory. |
+| `500` | `ASSESSMENT_DOWNLOAD_FAILED` | Show that archive generation failed and allow a retry. |
+
+Error bodies use this shape:
+
+```json
+{
+  "detail": {
+    "code": "ASSESSMENT_EMPTY",
+    "message": "Assessment directory contains no files to download"
+  }
+}
+```
+
 ## Development & Testing
 
 Install dependencies and start the API:

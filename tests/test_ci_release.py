@@ -113,6 +113,16 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("for attempt in 1 2 3; do", workflow)
         self.assertIn("if go mod download; then", workflow)
 
+    def test_workflow_installs_dependencies_before_tests(self):
+        workflow = (Path(__file__).resolve().parents[1] /
+                    ".github/workflows/ci-release.yml").read_text()
+        validate = workflow.split("  validate:\n", 1)[1].split("  ci-required:\n", 1)[0]
+        release_job = workflow.split("  release:\n", 1)[1]
+        install = "python -m pip install -r requirements.txt"
+        self.assertLess(validate.index(install), validate.index("python -m unittest discover"))
+        self.assertLess(release_job.index("python scripts/ci_release.py reserve"), release_job.index(install))
+        self.assertLess(release_job.index(install), release_job.index("python -m unittest discover"))
+
 
 if __name__ == "__main__":
     unittest.main()
