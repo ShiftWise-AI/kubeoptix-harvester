@@ -15,6 +15,34 @@ spec.loader.exec_module(release)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_operator_update_uses_shared_updater_and_propagates_failures(self):
+        root = Path("operator").resolve()
+        digest = "sha256:" + "a" * 64
+        with patch.object(release, "run") as run:
+            release.update_operator("1.0.6", digest, root)
+            run.assert_called_once_with(
+                "python3", "hack/update-components.py", "--component", "harvester",
+                "--version", "1.0.6", "--digest", digest, cwd=root,
+            )
+        with patch.object(release, "run", side_effect=subprocess.CalledProcessError(1, ["python3"])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.update_operator("1.0.6", digest, root)
+        with patch.object(release, "run") as run:
+            with self.assertRaises(ValueError):
+                release.update_operator("1.0.6", "latest", root)
+            run.assert_not_called()
+
+    def test_validation_builds_are_pr_only_but_release_is_scanned(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci-release.yml").read_text()
+        validation, release_job = workflow.split("\n  release:", 1)
+        for name in ("Build validation image", "Require non-root runtime", "Scan validation image"):
+            self.assertIn(
+                f"- name: {name}\n        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'",
+                validation,
+            )
+        self.assertIn("Scan exact release image", release_job)
+        self.assertIn("steps.published.outputs.current == 'true'", release_job)
+
     def test_branch_matrix_rejects_forks(self):
         cases = [
             ("develop", "feature/change", True),
@@ -108,7 +136,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("secrets.OPERATOR_TOKEN", workflow)
         self.assertNotIn("pull_request_target:", workflow)
         download_step = workflow.index("name: Retry Operator Go module download")
-        operator_pr_step = workflow.index("name: Open or resume validated Operator PR")
+        operator_pr_step = workflow.index("name: Open or resume the grouped Operator PR")
         self.assertLess(download_step, operator_pr_step)
         self.assertIn("for attempt in 1 2 3; do", workflow)
         self.assertIn("if go mod download; then", workflow)
