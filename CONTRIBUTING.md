@@ -4,16 +4,19 @@ This repository is one component of the KubeOptix platform.
 
 ## Branches
 
-- Keep only `develop` and `main`.
+- Keep only `develop` and `main` as long-lived branches.
 - Start changes from `develop`; `main` is the production/release branch.
 - Local `feature/*`, `fix/*`, and `copilot/*` branches may target `develop`; local `fix/*` and `copilot/*` branches, or `develop`, may target `main`.
+- To sync `main` into `develop`, start a `fix/*` branch from `develop`, merge `main` into it, and open a PR to `develop`. Use a merge commit, not squash or rebase, to preserve `main` in the history.
 - Describe the change, impact, and validation when proposing a merge from `develop` to `main`.
 
 ## Validation and releases
 
-Pull requests run branch governance, Python and shell validation, Semgrep, Trivy, and a non-root container build. `main` and `develop` require `check-flow` and `ci-required`. GitHub requests review from the owner listed in [CODEOWNERS](.github/CODEOWNERS) for covered paths, but review approval is not required to merge. Merges to `main` run the same required checks before the protected `quay-release` job reserves a SemVer tag, publishes the scanned image, and opens a separate Operator PR pinned by digest. The workflow does not deploy to OpenShift or merge the Operator PR.
+Pull requests run branch governance, Python and shell validation, Semgrep, Trivy, and a non-root container build. `main` and `develop` require `check-flow` and `ci-required`. Merges to `main` skip the redundant validation-image build, but still test and scan the exact release image before publication. Only the current, highest release updates `latest` and contributes its digest pin to the shared Operator PR `fix/components` → `main`. Concurrent updates retry without force-push and preserve other service pins. The workflow neither approves nor merges the PR, deploys to OpenShift, nor closes existing individual update PRs.
 
-Release retries must reuse the original full merge commit SHA through `workflow_dispatch`; do not delete or move version tags. The `quay-release` environment requires a reviewer and contains `OPERATOR_TOKEN`. `QUAY_USERNAME` and `QUAY_PASSWORD` are organization secrets and must be available to this repository.
+Merge the Operator shared updater into `main` **before** enabling these service changes. Release retries must reuse the original full merge commit SHA through `workflow_dispatch`; do not delete or move version tags. The `quay-release` environment is restricted to `main` without additional approval and contains `OPERATOR_TOKEN`. `QUAY_USERNAME` and `QUAY_PASSWORD` must remain available.
+
+`develop` and `main` require a PR with an up-to-date branch and passing checks, with no bypass. GitHub may request review based on [CODEOWNERS](.github/CODEOWNERS), but no separate approval is required. `pedroarraes` reviews and merges PRs manually, including his own. Cluster delivery may follow the Operator's automatic OLM subscription.
 
 ## Commands
 

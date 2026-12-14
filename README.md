@@ -1,12 +1,37 @@
 # KubeOptix Harvester
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch workflow and contribution process.
+> **One-line elevator pitch:** Collect Kubernetes/OpenShift workload artifacts, logs, certificate metadata, and TLS evidence for downstream KubeOptix assessment.
+
+[![CI](https://img.shields.io/github/actions/workflow/status/ShiftWise-AI/kubeoptix-harvester/ci-release.yml?branch=main&style=flat-square)](https://github.com/ShiftWise-AI/kubeoptix-harvester/actions)
+[![Release](https://img.shields.io/github/v/release/ShiftWise-AI/kubeoptix-harvester?style=flat-square)](https://github.com/ShiftWise-AI/kubeoptix-harvester/releases)
+[![License](https://img.shields.io/github/license/ShiftWise-AI/kubeoptix-harvester?style=flat-square)](LICENSE)
+![Python 3.12 CI](https://img.shields.io/badge/Python-CI%203.12-3776AB?style=flat-square&logo=python&logoColor=white)
+
+**Project status:** Active development.
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Key Features](#key-features)
+- [Architecture & Ecosystem Role](#architecture--ecosystem-role)
+- [Prerequisites](#prerequisites)
+- [Quick Start](#quick-start)
+- [Configuration](#configuration)
+- [Usage & Examples](#usage--examples)
+- [Development & Testing](#development--testing)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
+
+## Overview
 
 KubeOptix Harvester is a small OpenShift collection and sanitization toolkit. It connects to a live cluster, inventories namespaces and workloads, exports manifests and pod logs, and writes the results under `/app/data/assessment` for downstream analysis. The project also scans collected files for common secret patterns so sensitive values can be removed before the data is shared or stored outside the cluster.
 
 The main runtime is a FastAPI service that exposes endpoints to trigger a collection job, check progress, list namespaces, and inspect the generated artifacts. The Helm chart packages the application for deployment on OpenShift and wires it to a StatefulSet, Service, PVC, and build pipeline.
 
-## Features
+## Key Features
 
 - Collects worker node manifests from the cluster.
 - Enumerates namespaces and lists cluster resources.
@@ -17,18 +42,21 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Exposes a REST API for starting and monitoring collection runs.
 - Deploys on OpenShift through the included Helm chart.
 
-## Requirements
+## Architecture & Ecosystem Role
 
-- `oc` with a valid login to the target OpenShift cluster.
-- `python3` 3.9 or later.
-- `bash` with standard shell utilities.
-- `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata.
-- `helm` for chart installation and upgrades.
-- Access to read namespace and workload objects, including Secrets, ConfigMaps,
-  Routes, and pods in each selected namespace.
-- Optional: Docker or Podman for building the image from the `Containerfile`.
+Harvester is the collection layer in the ShiftWise AI assessment workflow. It gathers cluster artifacts and writes them to shared storage for Analyzer and Core AI; it does not itself assess workloads or render reports.
 
-## Technologies
+```mermaid
+flowchart LR
+    Cluster[OpenShift / Kubernetes cluster] --> Harvester[KubeOptix Harvester]
+    API[Harvester REST API] --> Harvester
+    Harvester --> Artifacts[Manifests, logs, and metadata]
+    Artifacts --> Analyzer[KubeOptix Analyzer]
+    Artifacts --> CoreAI[KubeOptix Core AI]
+    Harvester --> Storage[Shared assessment storage]
+```
+
+### Technology Stack
 
 - Bash for cluster collection scripts.
 - Python 3 for sanitization and the FastAPI API.
@@ -37,7 +65,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Helm for installation and deployment.
 - OpenShift `BuildConfig`, `ImageStream`, and `StatefulSet` resources.
 
-## Project Structure
+### Project Structure
 
 ```text
 kubeoptix-harvester/
@@ -68,7 +96,53 @@ kubeoptix-harvester/
 └── .gitignore
 ```
 
-## Collection Flow
+## Prerequisites
+
+- `oc` authenticated to the target OpenShift/Kubernetes cluster.
+- Python 3 and Bash with standard shell utilities.
+- `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata collection.
+- Read permissions for the selected namespaces, including required Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
+- Helm 3 for chart installation; Podman or Docker is optional for building the container image.
+
+## Quick Start
+
+Authenticate to the intended cluster and verify the active identity:
+
+```bash
+oc login https://api.example.com:6443
+oc whoami
+```
+
+Collect the requested namespaces and pod logs:
+
+```bash
+./run-ocp.sh --namespaces "app-a app-b" --tail-lines 300
+```
+
+The collection output root is `/app/data/assessment`. For local checkouts, collection through the API requires the container filesystem layout; run `run-ocp.sh` directly or use the provided container image.
+
+## Configuration
+
+The main configurable values are exposed through Helm values and command options:
+
+| Setting | Default | Description |
+| :--- | :--- | :--- |
+| `namespace.name` | `shiftwise-ai` | Target OpenShift project |
+| `service.api.port` | `8000` | API service port |
+| `persistence.size` | `10Gi` | PVC capacity |
+| `persistence.accessModes` | `ReadWriteMany` | Requires a compatible storage backend |
+| `persistence.mountPath` | `/app/data` | Application data mount |
+| `scalePolicy.maxReplicas` | `1` | Maximum replicas |
+| `podEnv.HOME` | `/tmp` | Writable home directory |
+| `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path for CLI tooling |
+| `LOG_LEVEL` | `INFO` | Python logging level |
+| `--tail-lines` | `300` | Maximum log lines collected per pod |
+
+Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.example.yaml) and the detailed [configuration reference](#configuration-reference) before deployment. The in-cluster service account uses a token to access the Kubernetes API; review RBAC permissions and grant only the access collection requires.
+
+## Usage & Examples
+
+### Collection Flow
 
 `run-ocp.sh` performs three steps:
 
@@ -81,7 +155,7 @@ The cleanup step does not delete files in the normal collection flow. To delete 
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
-## Direct Collection
+### Direct Collection
 
 Authenticate first and check the active identity:
 
@@ -284,7 +358,7 @@ Neither these observations nor certificate metadata alone establish quantum
 readiness or HNDL sensitivity. Validate actual clients, servers, libraries,
 PKI workflows, data sensitivity, and confidentiality requirements separately.
 
-## Output Structure
+### Output Structure
 
 The resulting directory has this general shape:
 
@@ -314,7 +388,7 @@ The resulting directory has this general shape:
 
 Application resources are grouped using the `app` label. Objects without that label are stored under `apps/__no_app__`. Pod logs contain up to `--tail-lines` lines per pod, with a default of `300`.
 
-## REST API
+### REST API
 
 The service listens on `0.0.0.0:8000` by default. The current implementation reads `LOG_LEVEL` and does not define separate `API_HOST` or `API_PORT` settings.
 
@@ -410,7 +484,7 @@ Error bodies use this shape:
 }
 ```
 
-## Local Development
+## Development & Testing
 
 Install dependencies and start the API:
 
@@ -421,7 +495,7 @@ python3 src/api.py
 
 The health endpoint works from a repository checkout. Collection endpoints invoke absolute paths (`/app/run-ocp.sh` and `/app/collectors/...`), so collection through the API requires the container layout or equivalent files mounted at `/app`. For a checkout, use `run-ocp.sh` directly or run the API from an image built with the `Containerfile`.
 
-## Sanitization and Data Handling
+### Sanitization and Data Handling
 
 Secret manifest removal and value anonymization are separate operations:
 
@@ -434,7 +508,7 @@ python3 src/anonymization.py /app/data/assessment --backup
 
 The anonymizer applies regular expressions for identifiers and contact data, tokens and API keys, certificates and private keys, and common infrastructure or banking fields. `--backup` creates a `.bak` file before each modified file. Regex-based masking is not a guarantee that all sensitive data has been removed.
 
-## OpenShift Deployment
+### OpenShift Deployment
 
 The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role.
 
@@ -461,7 +535,7 @@ BUILD_FROM_LOCAL=true ./install.sh -f values.yaml
 
 Useful environment variables are `RELEASE`, `NS`, `CHART_PATH`, `WAIT_TIMEOUT`, `BUILD_FROM_LOCAL`, `POST_INSTALL_CLEANUP`, and `CLEANUP_DRY_RUN`. With `BUILD_FROM_LOCAL=true`, the helper starts the BuildConfig with `--from-dir=.`; otherwise it uses `build.source.gitUri` and `build.source.gitRef`.
 
-## Configuration Reference
+### Configuration Reference
 
 | Setting | Example default | Purpose |
 |---|---|---|
@@ -481,7 +555,7 @@ Useful environment variables are `RELEASE`, `NS`, `CHART_PATH`, `WAIT_TIMEOUT`, 
 
 The service-account token is used by the example startup script to run `oc login` against the in-cluster Kubernetes API. Review the granted RBAC permissions before deploying to a production cluster.
 
-## Troubleshooting
+### Troubleshooting
 
 - `oc whoami` fails: authenticate to the intended cluster and verify the current context.
 - Permission errors during collection: grant the service account read access to the required resources and logs; worker-node collection additionally requires node read access.
@@ -492,7 +566,18 @@ The service-account token is used by the example startup script to run `oc login
 - A private Git build fails: configure `build.sourceSecret` with credentials that can read the repository, or use `BUILD_FROM_LOCAL=true` from the workspace.
 - The PVC cannot mount: verify the storage class and that the configured access mode is supported by the cluster.
 
+## Contributing
+
+Contributions are welcome. Read the repository's [CONTRIBUTING.md](CONTRIBUTING.md) before submitting a pull request.
+
+## Security
+
+> [!WARNING]
+> Collection may read sensitive cluster resources, including Secrets. The certificate collector stores metadata rather than PEM/private-key content, but the namespace collector separately exports ConfigMap and Route manifests that may themselves contain sensitive data. Active TLS Route probes run by default; only collect from namespaces and endpoints for which you are authorized.
+
+Secret-manifest deletion is a separate operation and defaults to dry-run in the collection flow. Review results before requesting deletion. Regex-based anonymization is not a guarantee that all sensitive data has been removed. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
+
 ## License
 
-This project is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full license text.
+This project is licensed under the [Apache License 2.0](LICENSE).
 
