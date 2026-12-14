@@ -4,9 +4,10 @@ This repository is one component of the KubeOptix platform.
 
 ## Branches
 
-- Keep only `develop` and `main`.
+- Keep only `develop` and `main` as long-lived branches.
 - Start changes from `develop`; `main` is the production/release branch.
 - Local `feature/*`, `fix/*`, and `copilot/*` branches may target `develop`; local `fix/*` and `copilot/*` branches, or `develop`, may target `main`.
+- To sync `main` into `develop`, start a `fix/*` branch from `develop`, merge `main` into it, and open a PR to `develop`. Use a merge commit, not squash or rebase, to preserve `main` in the history.
 - Describe the change, impact, and validation when proposing a merge from `develop` to `main`.
 
 ## Validation and releases
@@ -15,7 +16,7 @@ Pull requests run branch governance, Python and shell validation, Semgrep, Trivy
 
 Merge the Operator shared updater into `main` **before** enabling these service changes. Release retries must reuse the original full merge commit SHA through `workflow_dispatch`; do not delete or move version tags. The `quay-release` environment is restricted to `main` without additional approval and contains `OPERATOR_TOKEN`. `QUAY_USERNAME` and `QUAY_PASSWORD` must remain available.
 
-`develop` and `main` require a PR with an up-to-date branch and passing checks, with no bypass. `pedroarraes` reviews and merges PRs manually, including his own; no separate approval is required. Cluster delivery may follow the Operator's automatic OLM subscription.
+`develop` and `main` require a PR with an up-to-date branch and passing checks, with no bypass. GitHub may request review based on [CODEOWNERS](.github/CODEOWNERS), but no separate approval is required. `pedroarraes` reviews and merges PRs manually, including his own. Cluster delivery may follow the Operator's automatic OLM subscription.
 
 ## Commands
 
