@@ -14,7 +14,7 @@ Pull requests run branch governance, Python and shell validation, Semgrep, Trivy
 
 Merge the Operator shared updater into `main` **before** enabling these service changes. Release retries must reuse the original full merge commit SHA through `workflow_dispatch`; do not delete or move version tags. The `quay-release` environment is restricted to `main` without additional approval and contains `OPERATOR_TOKEN`. `QUAY_USERNAME` and `QUAY_PASSWORD` must remain available.
 
-Human approval belongs to the Operator PR. `pedroarraes` may approve other authors' PRs on either branch, but cannot approve his own PRs or bypass mandatory checks. Cluster delivery may follow the Operator's automatic OLM subscription.
+`develop` and `main` require a PR with an up-to-date branch and passing checks, with no bypass. `pedroarraes` reviews and merges PRs manually, including his own; no separate approval is required. Cluster delivery may follow the Operator's automatic OLM subscription.
 
 ## Commands
 
