@@ -106,18 +106,6 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.next_version(["v1.0.5"])
 
-    def test_only_harvester_operator_image_is_replaced(self):
-        original = (
-            "\t\tHarvesterImage:      registryImage(constants.HarvesterName),\n"
-            "\t\tCoreAIImage:         registryImage(constants.CoreAIName),\n"
-        )
-        reference = release.IMAGE + ":1.0.6@sha256:" + "a" * 64
-        updated = release.operator_image(original, reference)
-        self.assertIn(f'HarvesterImage:      "{reference}",', updated)
-        self.assertIn("CoreAIImage:         registryImage(constants.CoreAIName),", updated)
-        with self.assertRaises(ValueError):
-            release.operator_image("unexpected contract", reference)
-
     def test_release_reservation_retries_from_a_fresh_checkout(self):
         previous = Path.cwd()
         with tempfile.TemporaryDirectory() as directory:

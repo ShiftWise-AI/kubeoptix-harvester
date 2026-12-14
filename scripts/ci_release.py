@@ -94,16 +94,6 @@ def reserve(source):
     output(version=tag[1:], tag=tag, source=source)
 
 
-def operator_image(text, reference):
-    updated, count = re.subn(
-        r'(?m)^(\s*HarvesterImage:\s+)(?:registryImage\(constants.HarvesterName\)|"[^"\n]+"),$',
-        lambda match: f'{match[1]}"{reference}",', text,
-    )
-    if count != 1:
-        raise ValueError("Operator HarvesterImage contract changed; refusing broad edits")
-    return updated
-
-
 def update_operator(version, digest, directory="operator"):
     version_tuple(version)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
