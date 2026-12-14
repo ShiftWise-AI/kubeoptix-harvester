@@ -34,9 +34,9 @@ def allowed_pr(pr):
         return False
     source = head.get("ref", "")
     if base.get("ref") == "develop":
-        return bool(re.fullmatch(r"(?:feature|fix)/[^\s]+", source))
+        return bool(re.fullmatch(r"(?:feature|fix|copilot)/[^\s]+", source))
     if base.get("ref") == "main":
-        return source == "develop" or bool(re.fullmatch(r"fix/[^\s]+", source))
+        return source == "develop" or bool(re.fullmatch(r"(?:fix|copilot)/[^\s]+", source))
     return False
 
 
@@ -92,16 +92,6 @@ def reserve(source):
         run("git", "push", "origin", f"refs/tags/{tag}")
     run("git", "checkout", "--detach", source)
     output(version=tag[1:], tag=tag, source=source)
-
-
-def operator_image(text, reference):
-    updated, count = re.subn(
-        r'(?m)^(\s*HarvesterImage:\s+)(?:registryImage\(constants.HarvesterName\)|"[^"\n]+"),$',
-        lambda match: f'{match[1]}"{reference}",', text,
-    )
-    if count != 1:
-        raise ValueError("Operator HarvesterImage contract changed; refusing broad edits")
-    return updated
 
 
 def update_operator(version, digest, directory="operator"):

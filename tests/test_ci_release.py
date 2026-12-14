@@ -1,8 +1,11 @@
 import importlib.util
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -47,9 +50,13 @@ class ReleaseTests(unittest.TestCase):
         cases = [
             ("develop", "feature/change", True),
             ("develop", "fix/change", True),
+            ("develop", "copilot/change", True),
             ("main", "develop", True),
             ("main", "fix/change", True),
+            ("main", "copilot/fix-release-job-failure", True),
             ("main", "feature/change", False),
+            ("main", "copilot/", False),
+            ("main", "copilot/change with space", False),
             ("stage", "develop", False),
         ]
         for base, source, expected in cases:
@@ -62,23 +69,42 @@ class ReleaseTests(unittest.TestCase):
                 pr["head"]["repo"]["full_name"] = "fork/harvester"
                 self.assertFalse(release.allowed_pr(pr))
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required to exercise github-script")
+    def test_governance_matches_release_branch_policy(self):
+        workflow = (Path(__file__).resolve().parents[1] /
+                    ".github/workflows/governance.yml").read_text()
+        script = textwrap.dedent(workflow.split("          script: |\n", 1)[1])
+        harness = """
+            const pr = JSON.parse(process.argv[1]);
+            const context = {repo: {owner: 'ShiftWise-AI', repo: 'kubeoptix-harvester'},
+                             issue: {number: 1}};
+            const github = {rest: {pulls: {get: async () => ({data: pr})}}};
+            const core = {setFailed: () => {process.exitCode = 1;}};
+            (async () => {
+        """ + script + "\n})().catch(() => {process.exitCode = 2;});"
+        for base, head in (("develop", "feature/change"), ("develop", "fix/change"),
+                           ("develop", "copilot/change"), ("main", "develop"),
+                           ("main", "fix/change"), ("main", "copilot/fix-release-job-failure"),
+                           ("main", "feature/change"), ("main", "copilot/"),
+                           ("main", "copilot/change with space"), ("stage", "copilot/change")):
+            for local in (True, False):
+                with self.subTest(base=base, head=head, local=local):
+                    pr = {
+                        "base": {"ref": base, "repo": {"id": 1, "full_name": release.REPOSITORY}},
+                        "head": {"ref": head, "repo": {
+                            "id": 1 if local else 2,
+                            "full_name": release.REPOSITORY if local else "fork/harvester",
+                        }},
+                    }
+                    result = subprocess.run(["node", "-e", harness, json.dumps(pr)], check=False)
+                    self.assertIn(result.returncode, (0, 1))
+                    self.assertEqual(result.returncode == 0, release.allowed_pr(pr))
+
     def test_version_increments_latest_semver_tag(self):
         self.assertEqual(release.next_version(["1.0.3", "1.0.5", "1.0.4"]), "1.0.6")
         self.assertEqual(release.next_version([]), "1.0.1")
         with self.assertRaises(ValueError):
             release.next_version(["v1.0.5"])
-
-    def test_only_harvester_operator_image_is_replaced(self):
-        original = (
-            "\t\tHarvesterImage:      registryImage(constants.HarvesterName),\n"
-            "\t\tCoreAIImage:         registryImage(constants.CoreAIName),\n"
-        )
-        reference = release.IMAGE + ":1.0.6@sha256:" + "a" * 64
-        updated = release.operator_image(original, reference)
-        self.assertIn(f'HarvesterImage:      "{reference}",', updated)
-        self.assertIn("CoreAIImage:         registryImage(constants.CoreAIName),", updated)
-        with self.assertRaises(ValueError):
-            release.operator_image("unexpected contract", reference)
 
     def test_release_reservation_retries_from_a_fresh_checkout(self):
         previous = Path.cwd()
