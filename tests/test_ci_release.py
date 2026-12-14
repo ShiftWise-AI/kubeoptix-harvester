@@ -18,6 +18,34 @@ spec.loader.exec_module(release)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_operator_update_uses_shared_updater_and_propagates_failures(self):
+        root = Path("operator").resolve()
+        digest = "sha256:" + "a" * 64
+        with patch.object(release, "run") as run:
+            release.update_operator("1.0.6", digest, root)
+            run.assert_called_once_with(
+                "python3", "hack/update-components.py", "--component", "harvester",
+                "--version", "1.0.6", "--digest", digest, cwd=root,
+            )
+        with patch.object(release, "run", side_effect=subprocess.CalledProcessError(1, ["python3"])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.update_operator("1.0.6", digest, root)
+        with patch.object(release, "run") as run:
+            with self.assertRaises(ValueError):
+                release.update_operator("1.0.6", "latest", root)
+            run.assert_not_called()
+
+    def test_validation_builds_are_pr_only_but_release_is_scanned(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci-release.yml").read_text()
+        validation, release_job = workflow.split("\n  release:", 1)
+        for name in ("Build validation image", "Require non-root runtime", "Scan validation image"):
+            self.assertIn(
+                f"- name: {name}\n        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'",
+                validation,
+            )
+        self.assertIn("Scan exact release image", release_job)
+        self.assertIn("steps.published.outputs.current == 'true'", release_job)
+
     def test_branch_matrix_rejects_forks(self):
         cases = [
             ("develop", "feature/change", True),
@@ -78,57 +106,6 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.next_version(["v1.0.5"])
 
-    def test_only_harvester_operator_image_is_replaced(self):
-        original = (
-            "\t\tHarvesterImage:      registryImage(constants.HarvesterName),\n"
-            "\t\tCoreAIImage:         registryImage(constants.CoreAIName),\n"
-        )
-        reference = release.IMAGE + ":1.0.6@sha256:" + "a" * 64
-        updated = release.operator_image(original, reference)
-        self.assertIn(f'HarvesterImage:      "{reference}",', updated)
-        self.assertIn("CoreAIImage:         registryImage(constants.CoreAIName),", updated)
-        with self.assertRaises(ValueError):
-            release.operator_image("unexpected contract", reference)
-
-    def test_operator_default_image_test_is_updated_strictly(self):
-        original = '\twantImage := "quay.io/parraes/kubeoptix-harvester:1.0.0"\n'
-        reference = release.IMAGE + ":1.0.8@sha256:" + "a" * 64
-        updated = release.operator_test_image(original, reference)
-        self.assertEqual(updated, f'\twantImage := "{reference}"\n')
-        self.assertEqual(release.operator_test_image(updated, reference), updated)
-        for invalid in ("unexpected contract", original + original,
-                        '\twantImage := "quay.io/parraes/other:1.0.0"\n'):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                release.operator_test_image(invalid, reference)
-
-    def test_operator_update_validates_and_commits_image_and_test(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            operands = root / "internal/operands"
-            operands.mkdir(parents=True)
-            (operands / "settings.go").write_text(
-                '\t\tHarvesterImage: registryImage(constants.HarvesterName),\n'
-            )
-            (operands / "settings_test.go").write_text(
-                '\twantImage := "quay.io/parraes/kubeoptix-harvester:1.0.0"\n'
-            )
-            changed = "internal/operands/settings.go\ninternal/operands/settings_test.go"
-
-            def fake_run(*args, **kwargs):
-                return changed if args[:3] == ("git", "diff", "--name-only") else ""
-
-            with patch.object(release, "run", side_effect=fake_run) as run, \
-                    patch.object(release.subprocess, "run") as go_test, \
-                    patch.object(release, "api", return_value=[]):
-                release.update_operator("1.0.8", "sha256:" + "a" * 64, directory)
-
-            reference = release.IMAGE + ":1.0.8@sha256:" + "a" * 64
-            self.assertIn(reference, (operands / "settings.go").read_text())
-            self.assertIn(reference, (operands / "settings_test.go").read_text())
-            self.assertFalse((operands / "ci_harvester_release_test.go").exists())
-            go_test.assert_called_once_with(["go", "test", "./internal/operands"], cwd=root, check=True)
-            run.assert_any_call("git", "add", *changed.splitlines(), cwd=root)
-
     def test_release_reservation_retries_from_a_fresh_checkout(self):
         previous = Path.cwd()
         with tempfile.TemporaryDirectory() as directory:
@@ -185,7 +162,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("secrets.OPERATOR_TOKEN", workflow)
         self.assertNotIn("pull_request_target:", workflow)
         download_step = workflow.index("name: Retry Operator Go module download")
-        operator_pr_step = workflow.index("name: Open or resume validated Operator PR")
+        operator_pr_step = workflow.index("name: Open or resume the grouped Operator PR")
         self.assertLess(download_step, operator_pr_step)
         self.assertIn("for attempt in 1 2 3; do", workflow)
         self.assertIn("if go mod download; then", workflow)

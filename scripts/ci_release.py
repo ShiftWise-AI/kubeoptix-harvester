@@ -94,77 +94,13 @@ def reserve(source):
     output(version=tag[1:], tag=tag, source=source)
 
 
-def operator_image(text, reference):
-    updated, count = re.subn(
-        r'(?m)^(\s*HarvesterImage:\s+)(?:registryImage\(constants.HarvesterName\)|"[^"\n]+"),$',
-        lambda match: f'{match[1]}"{reference}",', text,
-    )
-    if count != 1:
-        raise ValueError("Operator HarvesterImage contract changed; refusing broad edits")
-    return updated
-
-
-def operator_test_image(text, reference):
-    updated, count = re.subn(
-        r'(?m)^(\s*wantImage := )"quay\.io/parraes/kubeoptix-harvester:[^"\n]+("$)',
-        lambda match: f'{match[1]}"{reference}{match[2]}', text,
-    )
-    if count != 1:
-        raise ValueError("Operator Harvester image test contract changed; refusing broad edits")
-    return updated
-
-
 def update_operator(version, digest, directory="operator"):
     version_tuple(version)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("Invalid registry digest")
-    reference = f"{IMAGE}:{version}@{digest}"
     root = Path(directory).resolve()
-    branch = f"fix/harvester-{version}"
-    remote_branches = run("git", "ls-remote", "--heads", "origin", branch, cwd=root)
-    if remote_branches:
-        run("git", "fetch", "origin", branch, cwd=root)
-        run("git", "checkout", "--detach", "FETCH_HEAD", cwd=root)
-    path = root / "internal/operands/settings.go"
-    test_path = root / "internal/operands/settings_test.go"
-    before = path.read_text()
-    after = operator_image(before, reference)
-    test_before = test_path.read_text()
-    test_after = operator_test_image(test_before, reference)
-    if after != before:
-        path.write_text(after)
-        run("gofmt", "-w", str(path))
-    if test_after != test_before:
-        test_path.write_text(test_after)
-    probe = root / "internal/operands/ci_harvester_release_test.go"
-    if probe.exists():
-        raise ValueError("Refusing to overwrite an existing Operator test")
-    probe.write_text(
-        'package operands\nimport "testing"\n'
-        'func TestCIHarvesterReleaseImage(t *testing.T) {\n'
-        f'if got := FromCR(newShiftWise()).HarvesterImage; got != "{reference}" {{\n'
-        't.Fatalf("unexpected Harvester image: %s", got)\n}\n}\n'
-    )
-    try:
-        subprocess.run(["go", "test", "./internal/operands"], cwd=root, check=True)
-    finally:
-        probe.unlink()
-    changed = run("git", "diff", "--name-only", cwd=root).splitlines()
-    if set(changed) - {"internal/operands/settings.go", "internal/operands/settings_test.go"}:
-        raise ValueError("Unexpected Operator changes")
-    if changed:
-        run("git", "checkout", "-B", branch, cwd=root)
-        run("git", "add", *changed, cwd=root)
-        run("git", "commit", "-m", f"fix: pin Harvester to {version}", cwd=root)
-        run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=root)
-    elif not remote_branches:
-        return
-    existing = api(f"repos/{OPERATOR}/pulls?state=open&head=ShiftWise-AI:{branch}&base=main")
-    if not existing:
-        api(f"repos/{OPERATOR}/pulls", "POST", {
-            "title": f"fix: update Harvester to {version}", "head": branch, "base": "main",
-            "body": f"Published and verified image: `{reference}`.\n\nUpdates the Harvester image reference and its default-image test.",
-        })
+    run("python3", "hack/update-components.py", "--component", "harvester",
+        "--version", version, "--digest", digest, cwd=root)
 
 
 def main():
