@@ -25,7 +25,7 @@ jobs:
             const base = pr.base.ref;
             const head = pr.head.ref;
             const allowed = local && (
-              (base === 'develop' && /^(feature|fix)\/\S+$/.test(head)) ||
-              (base === 'main' && (head === 'develop' || /^fix\/\S+$/.test(head)))
+              (base === 'develop' && /^(feature|fix|copilot)\/\S+$/.test(head)) ||
+              (base === 'main' && (head === 'develop' || /^(fix|copilot)\/\S+$/.test(head)))
             );
-            if (!allowed) core.setFailed('Invalid PR repository/source/target. Only local feature/* or fix/* -> develop; develop or fix/* -> main.');
+            if (!allowed) core.setFailed('Invalid PR repository/source/target. Only local feature/*, fix/* or copilot/* -> develop; develop, fix/* or copilot/* -> main.');
