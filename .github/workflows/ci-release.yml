@@ -230,12 +230,12 @@ jobs:
             current=true
           fi
           echo "current=$current" >> "$GITHUB_OUTPUT"
-      - name: Check out Operator for the grouped update PR
+      - name: Check out Operator develop for the grouped update PR
         if: steps.published.outputs.current == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ShiftWise-AI/kubeoptix-operator
-          ref: main
+          ref: develop
           path: operator
           token: ${{ secrets.OPERATOR_TOKEN }}
       - name: Set up Go from Operator module
