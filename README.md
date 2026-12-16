@@ -148,12 +148,12 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, capacity inventories, network isolation
-   evidence, certificate metadata, and TLS migration evidence with
+2. Collects the selected namespaces, capacity inventories, network isolation,
+   security context and cluster-wide RBAC evidence, certificate metadata, and TLS migration evidence with
    `oc_collect_all_namespaces.sh`, including active Route probes.
 3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
 
-Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If network evidence is incomplete or TLS probes fail, evidence is retained but the collection command returns a nonzero status.
+Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If network, security context or RBAC evidence is incomplete or TLS probes fail, evidence is retained but the collection command returns a nonzero status.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
@@ -236,6 +236,32 @@ SCC API absence is `not_available`; denied/failed reads are `error` with null
 items, not empty policies. Partial evidence persists and returns status 2 while
 collection continues for other namespaces. This inventory does not fetch Secrets
 or private keys. SCC rules and findings remain the responsibility of Core-AI.
+
+### Cluster-wide RBAC inventory
+
+Each selected namespace collection also writes a separate full-cluster snapshot
+at `_cluster/rbac/run-<id>/inventory.json`. It lists namespaces, ServiceAccounts,
+Roles and RoleBindings across **all** namespaces, including system namespaces,
+plus ClusterRoles and ClusterRoleBindings. The service account needs cluster-wide
+`list` permission for these resources. Each source records its status and
+observation time; a denied list or invalid role reference makes the collection
+incomplete (exit status 2), while retaining the available evidence. Bindings
+whose referenced role is absent from a successful list are recorded as
+`resolution.status: not_found` and reported as a warning, not a collection
+failure. The lists are separate snapshots and may reflect concurrent changes;
+other bindings may still grant the subjects access.
+
+Bindings preserve User, Group and ServiceAccount subjects, roleRef, namespace
+or cluster scope, and the resolved role with all its rules, including wildcards,
+Secret resource names and non-resource URLs. Namespaced roles resolve only in
+the binding's namespace; a RoleBinding to a ClusterRole remains namespace-scoped.
+ServiceAccount references include their resolved namespace and observation status;
+the account inventory records `automountServiceAccountToken` as true, false or
+null (unspecified), not the effective Pod setting, which can override it.
+Group membership beyond the recorded subjects is not enumerated; the evidence
+is not an access review and does not model other authorizers. The RBAC
+inventory retains no Secret contents, credentials, token references, labels or
+annotations.
 
 ### Network isolation inventory
 
