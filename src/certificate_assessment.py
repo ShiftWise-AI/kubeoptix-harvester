@@ -327,6 +327,11 @@ def json_identity(fields):
 def deduplicate_certificates(certificates):
     deduplicated = {}
     source_priority = {"secrets": 3, "routes": 2, "configmaps": 1}
+    comparable_fields = (
+        "subject", "issuer", "serial", "not_before", "not_after",
+        "public_key_algorithm", "public_key_details", "public_key_curve",
+        "signature_algorithm", "public_key_oid", "signature_algorithm_oid", "extensions",
+    )
     for certificate in certificates:
         identity = certificate["certificate_id"]
         if identity not in deduplicated:
@@ -334,13 +339,20 @@ def deduplicate_certificates(certificates):
             continue
         existing = deduplicated[identity]
         source = certificate["certificate_source"]
+        differences = [field for field in comparable_fields
+                       if existing.get(field) != certificate.get(field)]
+        if differences:
+            existing.setdefault("conflicts", []).append({
+                "fields": differences,
+                "sources": [existing["certificate_source"], source],
+            })
         if source not in existing["sources"]:
             existing["sources"].append(source)
         existing_kind = str(existing.get("resource") or "").partition("/")[0]
         candidate_kind = str(certificate.get("resource") or "").partition("/")[0]
         if source_priority.get(candidate_kind, 0) > source_priority.get(existing_kind, 0):
             for key, value in certificate.items():
-                if key not in ("sources",):
+                if key not in ("sources", "conflicts"):
                     existing[key] = value
             existing["certificate_source"] = source
             existing["sources"] = list(existing["sources"])

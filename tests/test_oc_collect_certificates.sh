@@ -55,8 +55,11 @@ export PATH="$FIXTURE_DIR/bin:$PATH"
 bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/output" > "$FIXTURE_DIR/log"
 mapfile -t files < <(find "$FIXTURE_DIR/output" -type f -name '*.txt')
 [[ "${#files[@]}" == 7 ]] || fail "Expected seven certificate metadata files"
-[[ "$(find "$FIXTURE_DIR/output" -type f | wc -l)" == 7 ]] \
+[[ "$(find "$FIXTURE_DIR/output/app-a" -type f | wc -l)" == 7 ]] \
   || fail "Unexpected persisted source files"
+manifest="$(find "$FIXTURE_DIR/output/_collection-metadata" -name manifest.json)"
+jq -e '.artifacts | length == 7' "$manifest" >/dev/null \
+  || fail "Certificate artifacts missing from collection manifest"
 leaf="$(find "$FIXTURE_DIR/output/app-a/resources/certificates" -path '*/secrets/app-tls/tls.crt-1.txt')"
 issuer="$(find "$FIXTURE_DIR/output/app-a/resources/certificates" -path '*/secrets/app-tls/tls.crt-2.txt')"
 grep -q 'subject=CN=app.example.test' "$leaf" || fail "Missing leaf subject"
@@ -102,6 +105,8 @@ cp "$ROOT/src/network_isolation.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/security_context.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/rbac_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/collection_metadata.py" "$FIXTURE_DIR/src/"
+export HARVESTER_METADATA_ACTIVE=1
 jq -n '{items: [{
   kind: "Pod", apiVersion: "v1",
   metadata: {name: "app-pod", resourceVersion: "77"},
@@ -365,6 +370,7 @@ if grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log"; then
   fail "Failed certificate collection must not report completed progress"
 fi
 
+unset HARVESTER_METADATA_ACTIVE
 jq -n --rawfile cert "$FIXTURE_DIR/leaf.pem" \
   '{items: [{metadata: {name: "broken"}, data: {
     "invalid.crt": ("-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----" | @base64),
@@ -386,8 +392,11 @@ for kind in secrets configmaps routes.route.openshift.io; do
   printf '{"items":[]}\n' > "$FIXTURE_DIR/$kind.json"
 done
 bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/empty" > "$FIXTURE_DIR/log"
-[[ "$(find "$FIXTURE_DIR/empty" -type f | wc -l)" == 0 ]] \
+[[ "$(find "$FIXTURE_DIR/empty/app-a" -type f | wc -l)" == 0 ]] \
   || fail "Empty namespaces must not create metadata"
+manifest="$(find "$FIXTURE_DIR/empty/_collection-metadata" -name manifest.json)"
+jq -e '[.sources[] | select(.command == "oc get" and .status == "empty")] | length == 3' \
+  "$manifest" >/dev/null || fail "Empty resources missing from collection manifest"
 
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
   -subj '/CN=ec.example.test' -keyout "$FIXTURE_DIR/ec-key.pem" \

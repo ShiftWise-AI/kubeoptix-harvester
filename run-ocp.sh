@@ -22,6 +22,10 @@ fail() {
 }
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${HARVESTER_METADATA_ACTIVE:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
+  exec python3 "$SCRIPT_DIR/src/collection_metadata.py" \
+    --output-dir /app/data/assessment -- bash "$SCRIPT_DIR/run-ocp.sh" "$@"
+fi
 COLLECT_SCRIPT="$SCRIPT_DIR/collectors/oc_collect_all_namespaces.sh"
 COLLECT_WORKNODES_SCRIPT="$SCRIPT_DIR/collectors/oc_collect_worknodes.sh"
 REMOVE_SECRETS_SCRIPT="$SCRIPT_DIR/collectors/oc_remove_secret_manifests.sh"
@@ -106,6 +110,7 @@ fi
 trap cleanup_sensitive_artifacts_on_exit EXIT
 echo "[INFO] Removing sensitive artifacts left by previous runs..."
 bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"
+python3 "$SCRIPT_DIR/src/collection_metadata.py" --snapshot
 
 echo "[INFO] Step 1/3: collecting worker node YAMLs..."
 bash "$COLLECT_WORKNODES_SCRIPT" -o "$ARTIFACTS_DIR"

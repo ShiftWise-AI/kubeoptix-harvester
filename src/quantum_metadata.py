@@ -555,4 +555,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if __package__:
+        from .collection_metadata import standalone
+    else:
+        from collection_metadata import standalone
+    status = standalone()
+    sys.exit(main() if status is None else status)

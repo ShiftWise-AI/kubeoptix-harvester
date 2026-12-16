@@ -79,6 +79,7 @@ COPY --from=openshift-client-build /opt/app-root/src/oc /usr/local/bin/kubectl
 COPY run-ocp.sh .
 COPY requirements.txt .
 COPY src/*.py $SRC_DIR/
+COPY src/metadata-bin/oc $SRC_DIR/metadata-bin/oc
 COPY collectors/*.sh $COLLECTOR_DIR/
 
 RUN python3 -m venv $VENV_DIR \

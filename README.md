@@ -157,6 +157,38 @@ Cleanup runs before collection to remove sensitive artifacts left by earlier run
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
+### Collection metadata
+
+`run-ocp.sh` writes `_collection-metadata/run-<id>/manifest.json` after
+sanitization, including for unsuccessful runs. It indexes files created or
+changed by that run without modifying their formats. Each entry includes a
+SHA-256 checksum, namespace, cluster identifier, collection window, UTC
+timestamps, client version, freshness deadline and collection status. The
+cluster identifier is the UID of `kube-system`; if it cannot be read, it is
+null and its status explains why. Freshness expires 24 hours after the
+artifact's recorded collection ends; consumers must compare `expires_at` with
+the current time.
+The window describes the collection process, not the time range covered by
+tail-limited pod logs.
+
+The manifest records sanitized `oc get`, `oc logs` and API discovery outcomes;
+an artifact's `source_event` is an index into `sources` when its individual
+command can be identified, and null for derived artifacts. Empty results,
+absent named objects, unavailable APIs, authorization failures and other
+failures have distinct statuses. Empty quota and limit-range lists additionally
+have `configuration_status: not_configured`. The scope records unselected
+namespace workloads as `out_of_scope`, missing expected inventories as
+`not_collected`, and whether operator evidence was configured. Authorization
+errors contain no server error details. Run status may be `incomplete` even
+when the legacy collection command exits successfully.
+
+When a resource appears under both `apps/` and `resources/`, the manifest
+selects `apps/` first and records both paths and checksums, including whether
+their contents differ. The files are not removed. Only artifacts changed in
+the current run participate. Standalone artifact collectors also create a
+manifest in their output directory. Concurrent collection against the same
+output directory is not supported.
+
 ### Direct Collection
 
 Authenticate first and check the active identity:
