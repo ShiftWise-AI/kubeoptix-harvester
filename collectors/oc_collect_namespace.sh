@@ -22,6 +22,7 @@ Description:
     - hpa
     - X.509 certificate metadata from Secrets, ConfigMaps, and Routes
     - TLS migration evidence from Routes and pods, including active Route probes
+    - namespace and cluster network isolation evidence
 
   Main output:
     - <namespace>/apps/<app>/pod-logs/<pod>.log
@@ -31,6 +32,8 @@ Description:
     - <namespace>/resources/capacity/run-<unique-id>/inventory.json
     - <namespace>/resources/certificates/run-<unique-id>/...
     - <namespace>/resources/quantum-metadata/run-<unique-id>/evidence.json
+    - <namespace>/resources/network-isolation/run-<unique-id>/inventory.json
+    - _cluster/network-isolation/run-<unique-id>/inventory.json
 
 Requirements:
   - oc installed
@@ -547,6 +550,7 @@ main() {
   local certificate_script="$script_dir/oc_collect_certificates.sh"
   local capacity_script="$script_dir/../src/capacity_inventory.py"
   local quantum_script="$script_dir/../src/quantum_metadata.py"
+  local network_script="$script_dir/../src/network_isolation.py"
   local sanitizer_script="$script_dir/oc_remove_secret_manifests.sh"
 
   while [[ $# -gt 0 ]]; do
@@ -587,6 +591,7 @@ main() {
   [[ -f "$certificate_script" ]] || fail "Certificate collection script not found: $certificate_script"
   [[ -f "$capacity_script" ]] || fail "Capacity inventory script not found: $capacity_script"
   [[ -f "$quantum_script" ]] || fail "TLS evidence script not found: $quantum_script"
+  [[ -f "$network_script" ]] || fail "Network isolation script not found: $network_script"
   [[ -f "$sanitizer_script" ]] || fail "Artifact sanitizer not found: $sanitizer_script"
   for dependency in jq openssl base64 python3; do
     command -v "$dependency" >/dev/null 2>&1 || fail "Command '$dependency' not found"
@@ -603,10 +608,10 @@ main() {
   bash "$sanitizer_script" -d "$ns_dir"
 
   log "Starting simplified collection for namespace=$namespace"
-  log "Step 1/6: collecting namespace resources"
+  log "Step 1/7: collecting namespace resources"
   collect_additional_namespace_resources "$namespace" "$ns_dir"
 
-  log "Step 2/6: collecting core resource manifests"
+  log "Step 2/7: collecting core resource manifests"
   local core_resource_kinds=(
     deployment deploymentconfig statefulset configmap route
     service job replicaset hpa
@@ -616,15 +621,22 @@ main() {
     emit_collection_progress "$(( 30 + (index + 1) * 45 / ${#core_resource_kinds[@]} ))"
   done
 
-  log "Step 3/6: collecting application pod logs"
+  log "Step 3/7: collecting application pod logs"
   collect_pod_logs_grouped_by_app "$namespace" "$ns_dir" "$tail_lines"
   log "Sanitizing collected namespace artifacts"
   bash "$sanitizer_script" -d "$ns_dir"
 
-  log "Step 4/6: collecting namespace capacity inventory"
+  log "Step 4/7: collecting namespace capacity inventory"
   python3 "$capacity_script" -n "$namespace" -o "$output_dir"
 
-  log "Step 5/6: collecting certificate metadata"
+  log "Step 5/7: collecting network isolation evidence"
+  finish_status_line
+  local network_status=0
+  python3 "$network_script" -n "$namespace" -o "$output_dir" || network_status=$?
+  [[ "$network_status" -eq 0 || "$network_status" -eq 2 ]] \
+    || fail "Network isolation collection failed with exit code $network_status"
+
+  log "Step 6/7: collecting certificate metadata"
   finish_status_line
   local certificate_output certificate_run
   certificate_output="$(bash "$certificate_script" -n "$namespace" -o "$output_dir")"
@@ -633,7 +645,7 @@ main() {
     || fail "Could not locate certificate metadata run"
   certificate_run="${certificate_output#\[INFO\] Certificate metadata collected in: }"
 
-  log "Step 6/6: collecting TLS migration evidence and probing Routes"
+  log "Step 7/7: collecting TLS migration evidence and probing Routes"
   finish_status_line
   local quantum_args=(-n "$namespace" -o "$output_dir" --certificates-run "$certificate_run")
   if [[ -n "$evidence_file" ]]; then
@@ -649,13 +661,15 @@ main() {
   fi
   emit_collection_progress 100
 
-  if [[ "$quantum_status" -eq 2 ]]; then
-    log "Collection artifacts saved, but TLS evidence is incomplete: $ns_dir"
+  if [[ "$quantum_status" -eq 2 || "$network_status" -eq 2 ]]; then
+    log "Collection artifacts saved, but network or TLS evidence is incomplete: $ns_dir"
   else
     log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
   fi
   finish_status_line
-  return "$quantum_status"
+  if [[ "$quantum_status" -eq 2 || "$network_status" -eq 2 ]]; then
+    return 2
+  fi
 }
 
 main "$@"

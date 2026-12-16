@@ -97,6 +97,7 @@ cp "$ROOT/collectors/oc_collect_certificates.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/collectors/oc_remove_secret_manifests.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/capacity_inventory.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/network_isolation.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
 jq -n '{items: [{
   kind: "Pod", apiVersion: "v1",
@@ -140,10 +141,30 @@ set -euo pipefail
 if [[ "$*" == "whoami" ]]; then
   exit 0
 fi
+if [[ "$*" == "api-resources -o name" ]]; then
+  printf '%s\n' networkpolicies.networking.k8s.io
+  exit 0
+fi
+if [[ "$*" == "get namespaces -o json" ]]; then
+  printf '{"items":[{"metadata":{"name":"app-a","labels":{"team":"blue"}}}]}\n'
+  exit 0
+fi
 [[ "$#" == 6 && "$1" == get && "$3" == -n && "$5" == -o ]] \
   || { echo "Unexpected oc arguments: $*" >&2; exit 1; }
 case "$6" in
   json)
+    if [[ "${NO_TLS_ROUTES:-0}" == 1 && "$2" == routes.route.openshift.io ]]; then
+      printf '{"items":[]}\n'
+      exit 0
+    fi
+    if [[ "$2" == networkpolicies.networking.k8s.io ]]; then
+      if [[ "${DENY_NETWORK:-0}" == 1 ]]; then
+        echo "Forbidden: networkpolicies" >&2
+        exit 1
+      fi
+      printf '{"items":[{"metadata":{"name":"deny","namespace":"%s"},"spec":{"podSelector":{},"policyTypes":["Ingress","Egress"]}}]}\n' "$4"
+      exit 0
+    fi
     if [[ "${NO_RESOURCE_QUOTA:-0}" == 1 && "$2" == resourcequotas ]]; then
       printf '{"items":[]}\n'
       exit 0
@@ -183,6 +204,12 @@ for namespace in app-a app-b; do
          .public_key_algorithm == "rsaEncryption" and
          .extensions.subject_alternative_name.value[0] == "DNS:app.example.test")' \
     "$evidence" >/dev/null || fail "Missing structured TLS migration evidence for $namespace"
+  network="$(find "$FIXTURE_DIR/integrated/$namespace/resources/network-isolation" -name inventory.json)"
+  jq -e --arg namespace "$namespace" \
+    '.namespace == $namespace and .policies["networkpolicies.networking.k8s.io"].items[0].spec.podSelector == {}' \
+    "$network" >/dev/null || fail "Missing network isolation inventory for $namespace"
+  cluster_path="$(jq -r '.cluster_inventory' "$network")"
+  [[ -f "$FIXTURE_DIR/integrated/$cluster_path" ]] || fail "Missing cluster network inventory"
 done
 for namespace in app-a app-b; do
   capacity="$(find "$FIXTURE_DIR/integrated/$namespace/resources/capacity" \
@@ -203,6 +230,24 @@ for namespace in app-a app-b; do
 done
 grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log" \
   || fail "Missing final namespace progress"
+
+if DENY_NETWORK=1 NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-d app-e" > "$FIXTURE_DIR/network.log" 2> "$FIXTURE_DIR/network-errors"; then
+  fail "Incomplete network isolation evidence must return a nonzero status"
+else
+  [[ "$?" == 2 ]] || fail "Expected incomplete network evidence status 2"
+fi
+grep -q 'Network isolation collection incomplete' "$FIXTURE_DIR/network-errors" \
+  || fail "Missing network isolation error"
+for namespace in app-d app-e; do
+  network="$(find "$FIXTURE_DIR/integrated/$namespace/resources/network-isolation" -name inventory.json)"
+  jq -e '.policies["networkpolicies.networking.k8s.io"] | .status == "error" and .items == null' \
+    "$network" >/dev/null || fail "Denied network policy list must be recorded for $namespace"
+done
+
+NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces app-f > "$FIXTURE_DIR/complete.log" \
+  || fail "Successful network and TLS collection must return zero"
 
 if NO_RESOURCE_QUOTA=1 COLLECTION_PROGRESS_START=0 COLLECTION_PROGRESS_END=100 \
   bash "$FIXTURE_DIR/collectors/oc_collect_namespace.sh" \

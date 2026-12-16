@@ -11,7 +11,7 @@ Description:
   Executes the simplified collection for multiple namespaces and organizes the
   output by namespace/application.
   Collects pod logs, namespace resources, capacity inventories, and certificate
-  metadata.
+  metadata, and network isolation evidence.
 EOF
 }
 
@@ -107,7 +107,7 @@ for index in "${!NAMESPACE_LIST[@]}"; do
 done
 
 if (( COLLECTION_INCOMPLETE )); then
-  echo "[ERROR] Collection completed with incomplete TLS evidence" >&2
+  echo "[ERROR] Collection completed with incomplete network or TLS evidence" >&2
   exit 2
 fi
 
