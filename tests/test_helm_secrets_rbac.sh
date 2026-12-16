@@ -29,7 +29,8 @@ grep -Fq 'resources: ["networks"]' <<<"$network_role"
 security_role="$(helm template test "$CHART" -f "$VALUES" --show-only templates/clusterrole-security-context.yaml)"
 grep -Fq 'resources: ["securitycontextconstraints"]' <<<"$security_role"
 grep -Fq 'resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]' <<<"$security_role"
-[[ "$(grep -Fxc '    verbs: ["list"]' <<<"$security_role")" -eq 2 ]]
+grep -Fq 'resources: ["namespaces", "serviceaccounts"]' <<<"$security_role"
+[[ "$(grep -Fxc '    verbs: ["list"]' <<<"$security_role")" -eq 3 ]]
 
 for setting in rbac.createClusterRoleBinding=false deploy.enabled=false; do
   output="$(helm template test "$CHART" -f "$VALUES" --set "$setting")"

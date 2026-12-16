@@ -9,6 +9,7 @@
 - Added network isolation inventories preserving NetworkPolicy rules and selectors, Pod and namespace labels, supported administrative and CNI-specific policies, and OpenShift network configuration. Cluster-wide evidence is stored separately.
 - Network inventories distinguish empty, unavailable, and uncollected or failed sources; effective network flows are not evaluated.
 - Added SCC manifests and RBAC grant evidence, authorized ServiceAccount associations, controller security templates, and per-Pod admission SCCs. Admitted security contexts and runtime UID/GID observations remain separate; no Secrets or private keys are collected by this inventory.
+- Added cluster-wide RBAC inventories with all namespace and cluster role bindings, resolved role rules, subject identities, ServiceAccount token automount settings, and explicit partial-collection status. Secret contents and tokens are excluded.
 
 ### Changed
 

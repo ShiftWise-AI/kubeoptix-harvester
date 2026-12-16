@@ -99,6 +99,7 @@ cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/capacity_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/network_isolation.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/security_context.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/rbac_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
 jq -n '{items: [{
   kind: "Pod", apiVersion: "v1",
@@ -160,6 +161,16 @@ if [[ "$*" == "get securitycontextconstraints.security.openshift.io -o json" ]];
 fi
 if [[ "$*" == "get clusterroles.rbac.authorization.k8s.io -o json" ||
       "$*" == "get clusterrolebindings.rbac.authorization.k8s.io -o json" ]]; then
+  printf '{"items":[]}\n'
+  exit 0
+fi
+if [[ "$*" == "get roles.rbac.authorization.k8s.io --all-namespaces -o json" ||
+      "$*" == "get rolebindings.rbac.authorization.k8s.io --all-namespaces -o json" ||
+      "$*" == "get serviceaccounts --all-namespaces -o json" ]]; then
+  if [[ "${DENY_RBAC:-0}" == 1 && "$2" == roles.rbac.authorization.k8s.io ]]; then
+    echo "Forbidden: roles" >&2
+    exit 1
+  fi
   printf '{"items":[]}\n'
   exit 0
 fi
@@ -241,6 +252,8 @@ for namespace in app-a app-b; do
   jq -e '.sccs.items[0].runAsUser.type == "MustRunAsRange"' \
     "$FIXTURE_DIR/integrated/$security_cluster" >/dev/null || fail "Missing SCC inventory"
 done
+[[ "$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)" == 2 ]] \
+  || fail "Missing cluster-wide RBAC inventories"
 for namespace in app-a app-b; do
   capacity="$(find "$FIXTURE_DIR/integrated/$namespace/resources/capacity" \
     -path '*/run-*/inventory.json' -print -quit)"
@@ -278,6 +291,18 @@ done
 NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces app-f > "$FIXTURE_DIR/complete.log" \
   || fail "Successful network and TLS collection must return zero"
+
+if DENY_RBAC=1 NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces app-rbac > "$FIXTURE_DIR/rbac.log" 2> "$FIXTURE_DIR/rbac-errors"; then
+  fail "Incomplete RBAC evidence must return a nonzero status"
+else
+  [[ "$?" == 2 ]] || fail "Expected incomplete RBAC evidence status 2"
+fi
+grep -q 'RBAC collection incomplete' "$FIXTURE_DIR/rbac-errors" \
+  || fail "Missing RBAC collection error"
+find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json -exec \
+  jq -e 'select(.roles.status == "error" and .roles.items == null and .status == "incomplete")' {} \; \
+  | grep -q '"incomplete"' || fail "Missing incomplete RBAC inventory"
 
 if DENY_SCC=1 NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces "app-g app-h" > "$FIXTURE_DIR/security.log" 2> "$FIXTURE_DIR/security-errors"; then

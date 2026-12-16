@@ -51,10 +51,12 @@ def metadata_only(item):
     }
 
 
-def read_list(resource, namespace=None, transform=None):
+def read_list(resource, namespace=None, transform=None, all_namespaces=False):
     arguments = ["get", resource]
     if namespace is not None:
         arguments.extend(["-n", namespace])
+    if all_namespaces:
+        arguments.append("--all-namespaces")
     arguments.extend(["-o", "json"])
     try:
         payload = json.loads(run_oc(arguments))
