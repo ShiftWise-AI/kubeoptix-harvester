@@ -545,10 +545,9 @@ def main():
         print(f"Evidence written to {output}")
         if probe_failed:
             print(
-                "ERROR: one or more TLS probes failed; evidence is incomplete",
+                "WARNING: one or more TLS probes failed; evidence is incomplete",
                 file=sys.stderr,
             )
-            return 2
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: quantum metadata collection failed: {exc}", file=sys.stderr)

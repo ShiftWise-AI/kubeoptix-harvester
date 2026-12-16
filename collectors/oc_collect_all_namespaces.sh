@@ -107,7 +107,7 @@ for index in "${!NAMESPACE_LIST[@]}"; do
 done
 
 if (( COLLECTION_INCOMPLETE )); then
-  echo "[ERROR] Collection completed with incomplete network, security context, RBAC or TLS evidence" >&2
+  echo "[ERROR] Collection completed with incomplete network, security context or RBAC evidence" >&2
   exit 2
 fi
 

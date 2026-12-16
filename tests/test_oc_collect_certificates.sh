@@ -215,12 +215,11 @@ esac
 EOF
 chmod +x "$FIXTURE_DIR/bin/oc"
 
-if bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
-  --namespaces "app-a app-b" > "$FIXTURE_DIR/integrated.log"; then
-  fail "Incomplete TLS evidence must return a nonzero status"
-else
-  [[ "$?" == 2 ]] || fail "Expected incomplete TLS evidence status 2"
-fi
+bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" > "$FIXTURE_DIR/integrated.log" 2> "$FIXTURE_DIR/integrated-errors" \
+  || fail "Failed TLS probes must not fail the collection"
+grep -q 'WARNING: one or more TLS probes failed' "$FIXTURE_DIR/integrated-errors" \
+  || fail "Missing TLS probe warning"
 for namespace in app-a app-b; do
   [[ "$(find "$FIXTURE_DIR/integrated/$namespace/resources/certificates" -name '*.txt' | wc -l)" == 7 ]] \
     || fail "Missing certificate metadata for $namespace"
@@ -231,6 +230,7 @@ for namespace in app-a app-b; do
   jq -e --arg namespace "$namespace" \
     '.namespace == $namespace and .tls_probe_enabled == true and
      .routes[0].tls_observation.status == "invalid_host" and
+     .tls_probe_summary.status == "incomplete" and .tls_probe_summary.failed == 1 and
      .certificate_evidence.status == "collected" and
      (.certificate_evidence.certificates | length) == 7 and
      any(.certificate_evidence.certificates[];
@@ -275,7 +275,7 @@ done
 grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log" \
   || fail "Missing final namespace progress"
 
-if DENY_NETWORK=1 NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+if DENY_NETWORK=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces "app-d app-e" > "$FIXTURE_DIR/network.log" 2> "$FIXTURE_DIR/network-errors"; then
   fail "Incomplete network isolation evidence must return a nonzero status"
 else
@@ -320,17 +320,10 @@ for namespace in app-g app-h; do
     "$FIXTURE_DIR/integrated/$security_cluster" >/dev/null || fail "Denied SCC must not be empty"
 done
 
-if NO_RESOURCE_QUOTA=1 COLLECTION_PROGRESS_START=0 COLLECTION_PROGRESS_END=100 \
+NO_RESOURCE_QUOTA=1 COLLECTION_PROGRESS_START=0 COLLECTION_PROGRESS_END=100 \
   bash "$FIXTURE_DIR/collectors/oc_collect_namespace.sh" \
-  -n app-c > "$FIXTURE_DIR/no-quota.log" 2> "$FIXTURE_DIR/no-quota-errors"; then
-  fail "Incomplete TLS evidence must return a nonzero namespace status"
-else
-  [[ "$?" == 2 ]] || {
-    cat "$FIXTURE_DIR/no-quota.log" >&2
-    cat "$FIXTURE_DIR/no-quota-errors" >&2
-    fail "Namespace collection failed for a reason other than incomplete TLS evidence"
-  }
-fi
+  -n app-c > "$FIXTURE_DIR/no-quota.log" 2> "$FIXTURE_DIR/no-quota-errors" \
+  || fail "Failed TLS probes must not fail namespace collection"
 no_quota="$(find "$FIXTURE_DIR/integrated/app-c/resources/capacity" \
   -path '*/run-*/inventory.json' -print -quit)"
 [[ -n "$no_quota" ]] || fail "Missing inventory when no quota is configured"
@@ -347,15 +340,21 @@ if bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
 fi
 grep -q 'Evidence file not found' "$FIXTURE_DIR/errors" || fail "Missing evidence file error"
 printf '{"namespace":"app-b","evidence":[]}\n' > "$FIXTURE_DIR/evidence/app-b.json"
-if bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
-  --namespaces "app-a app-b" --evidence-dir "$FIXTURE_DIR/evidence" > "$FIXTURE_DIR/log"; then
-  fail "Incomplete TLS evidence must return a nonzero status"
-else
-  [[ "$?" == 2 ]] || fail "Expected incomplete TLS evidence status 2"
-fi
+bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" --evidence-dir "$FIXTURE_DIR/evidence" > "$FIXTURE_DIR/log" \
+  || fail "Failed TLS probes must not fail collection with operator evidence"
 mapfile -t evidence_files < <(find "$FIXTURE_DIR/integrated/app-a/resources/quantum-metadata" -name evidence.json)
 jq -s -e 'any(.[]; any(.declared_evidence[]; .category == "pki" and .details.operation == "revocation"))' \
   "${evidence_files[@]}" >/dev/null || fail "Operator evidence was not passed through to the report"
+
+printf '%s\n' '{"namespace":"wrong","evidence":[]}' > "$FIXTURE_DIR/evidence/app-q.json"
+if bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces app-q --evidence-dir "$FIXTURE_DIR/evidence" \
+  > "$FIXTURE_DIR/invalid-evidence.log" 2> "$FIXTURE_DIR/invalid-evidence-errors"; then
+  fail "Invalid TLS evidence input must still fail collection"
+fi
+grep -q 'TLS evidence collection failed with exit code 1' "$FIXTURE_DIR/invalid-evidence-errors" \
+  || fail "Missing TLS evidence collection failure"
 
 if DENY_SECRETS=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces app-a > "$FIXTURE_DIR/integrated.log" 2> "$FIXTURE_DIR/errors"; then

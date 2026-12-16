@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 
@@ -265,7 +267,7 @@ class QuantumMetadataTests(unittest.TestCase):
         self.assertEqual(report["tls_probe_summary"]["attempted"], 0)
 
     @patch.object(metadata, "collect")
-    def test_cli_writes_report_and_returns_failure_after_probe_error(self, collect):
+    def test_cli_writes_report_and_warns_after_probe_error(self, collect):
         collect.return_value = (
             {
                 "routes": [{"tls_observation": {"status": "timeout"}}],
@@ -275,18 +277,29 @@ class QuantumMetadataTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             previous_umask = os.umask(0o077)
+            warnings = io.StringIO()
             try:
-                with patch.object(sys, "argv", ["quantum_metadata.py", "-n", "app", "-o", directory,
-                                               "--probe-routes"]):
-                    self.assertEqual(metadata.main(), 2)
+                with redirect_stderr(warnings), patch.object(
+                    sys, "argv", ["quantum_metadata.py", "-n", "app", "-o", directory, "--probe-routes"]
+                ):
+                    self.assertEqual(metadata.main(), 0)
             finally:
                 os.umask(previous_umask)
+            self.assertIn("WARNING", warnings.getvalue())
+            self.assertIn("incomplete", warnings.getvalue())
             output, = Path(directory).glob("app/resources/quantum-metadata/run-*/evidence.json")
             self.assertEqual(output.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(output.read_text())["routes"][0]["tls_observation"]["status"], "timeout")
             collect.assert_called_once_with(
                 "app", {}, True, [], {"status": "not_collected", "certificates": []},
             )
+
+    @patch.object(metadata, "collect", side_effect=ValueError("could not read pods"))
+    def test_cli_still_fails_if_collection_fails(self, collect):
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            with patch.object(sys, "argv", ["quantum_metadata.py", "-n", "app", "-o", directory]):
+                self.assertEqual(metadata.main(), 1)
+            self.assertFalse(list(Path(directory).rglob("evidence.json")))
 
     @patch.object(metadata, "collect")
     def test_cli_probes_by_default_and_can_disable(self, collect):

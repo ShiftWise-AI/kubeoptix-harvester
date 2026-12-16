@@ -153,7 +153,7 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
    `oc_collect_all_namespaces.sh`, including active Route probes.
 3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
 
-Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If network, security context or RBAC evidence is incomplete or TLS probes fail, evidence is retained but the collection command returns a nonzero status.
+Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If network, security context or RBAC evidence is incomplete, evidence is retained but the collection command returns a nonzero status. Failed TLS probes are retained as incomplete evidence and reported as warnings without failing the collection.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
@@ -375,7 +375,9 @@ using the local OpenSSL client and trust store. It performs one handshake per Ro
 with a 10-second timeout, validates the server hostname and certificate chain,
 and records the negotiated protocol, cipher and key exchange when available.
 The client version and failure status are recorded. Failed probes produce a
-warning and an `incomplete` probe summary but do not stop the collection. A successful handshake is
+warning and an `incomplete` probe summary but do not make the collection return
+a nonzero exit status. Failures to collect or write the evidence still fail the
+command. A successful handshake is
 evidence only for that client and connection; an absent hybrid/PQC negotiation
 does not establish lack of support. It does not test all clients, algorithms,
 TLS versions, PKI operations, or application compatibility.
