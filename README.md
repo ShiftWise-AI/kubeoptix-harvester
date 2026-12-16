@@ -207,8 +207,11 @@ bash collectors/oc_collect_certificates.sh -n app-a -o ./output
 
 Read access to all three resource kinds is required. Ensure the configured
 service account has permission to list Secrets in the selected namespaces;
-do not grant wider access than needed. An inaccessible resource or malformed
-certificate makes the namespace collection fail and leaves partial results.
+do not grant wider access than needed. The Helm chart grants this permission
+cluster-wide when `rbac.createClusterRoleBinding` is enabled. Listing Secrets
+exposes their complete contents, including private keys, not just certificate
+metadata. An inaccessible resource or malformed certificate makes the namespace
+collection fail and leaves partial results.
 
 It scans PEM certificate blocks in Secret `data`, ConfigMap `data` and
 `binaryData`, and Route `certificate`, `caCertificate`, and
@@ -525,7 +528,7 @@ The anonymizer applies regular expressions for identifiers and contact data, tok
 
 ### OpenShift Deployment
 
-The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role.
+The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets in all namespaces. Setting `rbac.createClusterRoleBinding=false` disables both bindings and the chart-managed Secrets role; provide the necessary permissions separately.
 
 ### Helm only
 
@@ -535,7 +538,7 @@ helm upgrade --install kubeoptix-harvester ./helm/kubeoptix-harvester \
   -f ./helm/kubeoptix-harvester/values.example.yaml
 ```
 
-The chart can create the namespace, `ImageStream`, `BuildConfig`, service account, optional `ClusterRoleBinding`, `StatefulSet`, `Service`, and PVC. Set `build.sourceSecret.create=true` and provide the Git username/token when the source repository is private.
+The chart can create the namespace, `ImageStream`, `BuildConfig`, service account, optional cluster roles and bindings, `StatefulSet`, `Service`, and PVC. Set `build.sourceSecret.create=true` and provide the Git username/token when the source repository is private.
 
 ### Installation helper
 
