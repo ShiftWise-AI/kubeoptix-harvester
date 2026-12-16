@@ -1,4 +1,6 @@
 import json
+import io
+from contextlib import redirect_stderr
 from pathlib import Path
 import subprocess
 import sys
@@ -108,6 +110,26 @@ class RbacInventoryTests(unittest.TestCase):
         self.assertTrue(all(call[2] != "secrets" for call in self.calls))
 
     @patch.object(network_isolation.subprocess, "run")
+    def test_missing_roles_are_reported_without_failing_complete_collection(self, run):
+        run.side_effect = self.oc
+        self.resources["rolebindings.rbac.authorization.k8s.io"][0]["roleRef"]["name"] = "deleted-role"
+        self.resources["clusterrolebindings.rbac.authorization.k8s.io"][0]["roleRef"]["name"] = \
+            "deleted-cluster-role"
+        with tempfile.TemporaryDirectory() as directory:
+            errors = io.StringIO()
+            with patch.object(sys, "argv", ["rbac_inventory.py", "-o", directory]), \
+                    redirect_stderr(errors):
+                self.assertEqual(rbac_inventory.main(), 0)
+            path, = Path(directory).glob("_cluster/rbac/run-*/inventory.json")
+            inventory = json.loads(path.read_text())
+        self.assertEqual(inventory["status"], "collected")
+        for binding in (inventory["role_bindings"]["items"][0],
+                        inventory["cluster_role_bindings"]["items"][0]):
+            self.assertEqual(binding["resolution"], {"status": "not_found", "role": None})
+        self.assertIn("2", errors.getvalue())
+        self.assertIn("not found", errors.getvalue())
+
+    @patch.object(network_isolation.subprocess, "run")
     def test_missing_role_and_denied_sources_are_incomplete_and_persisted(self, run):
         run.side_effect = self.oc
         self.resources["rolebindings.rbac.authorization.k8s.io"][0]["roleRef"]["name"] = "missing"
@@ -126,6 +148,15 @@ class RbacInventoryTests(unittest.TestCase):
         self.assertEqual(inventory["role_bindings"]["items"][0]["subjects"][2]["account_status"],
                          "source_error")
         self.assertIsNone(inventory["cluster_roles"]["items"])
+
+    @patch.object(network_isolation.subprocess, "run")
+    def test_invalid_reference_is_not_treated_as_a_missing_role(self, run):
+        run.side_effect = self.oc
+        self.resources["clusterrolebindings.rbac.authorization.k8s.io"][0]["roleRef"]["kind"] = "Role"
+        inventory, incomplete = rbac_inventory.collect_inventory("run")
+        self.assertTrue(incomplete)
+        self.assertEqual(inventory["cluster_role_bindings"]["items"][0]["resolution"]["status"],
+                         "invalid_reference")
 
 
 if __name__ == "__main__":

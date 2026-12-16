@@ -244,8 +244,12 @@ at `_cluster/rbac/run-<id>/inventory.json`. It lists namespaces, ServiceAccounts
 Roles and RoleBindings across **all** namespaces, including system namespaces,
 plus ClusterRoles and ClusterRoleBindings. The service account needs cluster-wide
 `list` permission for these resources. Each source records its status and
-observation time; a denied list or an unresolved role reference makes the
-collection incomplete (exit status 2), while retaining the available evidence.
+observation time; a denied list or invalid role reference makes the collection
+incomplete (exit status 2), while retaining the available evidence. Bindings
+whose referenced role is absent from a successful list are recorded as
+`resolution.status: not_found` and reported as a warning, not a collection
+failure. The lists are separate snapshots and may reflect concurrent changes;
+other bindings may still grant the subjects access.
 
 Bindings preserve User, Group and ServiceAccount subjects, roleRef, namespace
 or cluster scope, and the resolved role with all its rules, including wildcards,

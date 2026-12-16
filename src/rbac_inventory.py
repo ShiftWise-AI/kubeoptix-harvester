@@ -72,25 +72,31 @@ def resolve_bindings(bindings, roles, cluster_roles, accounts, namespaced):
         (account["metadata"]["namespace"], account["metadata"]["name"])
         for account in accounts.get("items") or []
     }
-    unresolved = False
+    incomplete = False
     for binding in bindings.get("items") or []:
         namespace = binding["metadata"].get("namespace") if namespaced else None
         ref = binding["roleRef"]
         kind, name = ref.get("kind"), ref.get("name")
         role = None
         source = None
-        if ref.get("apiGroup") == RBAC_GROUP and kind == "ClusterRole":
+        if (ref.get("apiGroup") == RBAC_GROUP and isinstance(name, str) and name
+                and kind == "ClusterRole"):
             source = cluster_roles
             role = cluster_index.get(name)
-        elif ref.get("apiGroup") == RBAC_GROUP and kind == "Role" and namespaced:
+        elif (ref.get("apiGroup") == RBAC_GROUP and isinstance(name, str) and name
+              and kind == "Role" and namespaced):
             source = roles
             role = role_index.get((namespace, name))
         if role is not None:
             binding["resolution"] = {"status": "resolved", "role": role}
         else:
-            status = "source_error" if source and source["status"] == "error" else "not_found"
+            status = (
+                "invalid_reference" if source is None
+                else "source_error" if source["status"] == "error"
+                else "not_found"
+            )
             binding["resolution"] = {"status": status, "role": None}
-            unresolved = True
+            incomplete |= status != "not_found"
         binding["scope"] = {"kind": "namespace", "namespace": namespace} if namespaced else {
             "kind": "cluster", "namespace": None,
         }
@@ -108,7 +114,7 @@ def resolve_bindings(bindings, roles, cluster_roles, accounts, namespaced):
                     "observed" if (subject_namespace, subject["name"]) in account_index
                     else "not_found"
                 )
-    return unresolved
+    return incomplete
 
 
 def collect_inventory(run_id):
@@ -120,10 +126,10 @@ def collect_inventory(run_id):
     cluster_bindings = read_list(f"clusterrolebindings.{RBAC_GROUP}", transform=binding_evidence)
     accounts = read_list("serviceaccounts", transform=account_evidence, all_namespaces=True)
     namespaces = read_list("namespaces", transform=lambda item: {"metadata": identity(item)})
-    unresolved_namespaced = resolve_bindings(bindings, roles, cluster_roles, accounts, True)
-    unresolved_cluster = resolve_bindings(cluster_bindings, roles, cluster_roles, accounts, False)
+    incomplete_namespaced = resolve_bindings(bindings, roles, cluster_roles, accounts, True)
+    incomplete_cluster = resolve_bindings(cluster_bindings, roles, cluster_roles, accounts, False)
     sources = (roles, cluster_roles, bindings, cluster_bindings, accounts, namespaces)
-    incomplete = unresolved_namespaced or unresolved_cluster or any(
+    incomplete = incomplete_namespaced or incomplete_cluster or any(
         source["status"] == "error" for source in sources
     )
     return {
@@ -148,6 +154,14 @@ def main():
     except OSError as exc:
         print(f"ERROR: RBAC collection failed: {exc}", file=sys.stderr)
         return 1
+    missing_roles = sum(
+        binding["resolution"]["status"] == "not_found"
+        for source in (inventory["role_bindings"], inventory["cluster_role_bindings"])
+        for binding in source.get("items") or []
+    )
+    if missing_roles:
+        print(f"WARNING: {missing_roles} RBAC binding(s) reference roles not found; "
+              f"see {path}", file=sys.stderr)
     if incomplete:
         print("ERROR: RBAC collection incomplete; see inventory statuses", file=sys.stderr)
         return 2

@@ -21,6 +21,7 @@
 ### Fixed
 
 - SCC collection now accepts Roles and ClusterRoles with null rules as empty rule lists, preserving other grants instead of aborting collection.
+- RBAC collection reports bindings to missing roles as warnings instead of failing when all sources were read successfully; failed reads remain errors.
 
 ## v1.0.12 — 2026-12-15
 
