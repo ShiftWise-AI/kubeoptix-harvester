@@ -98,6 +98,7 @@ cp "$ROOT/collectors/oc_remove_secret_manifests.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/capacity_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/network_isolation.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/security_context.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
 jq -n '{items: [{
   kind: "Pod", apiVersion: "v1",
@@ -142,17 +143,38 @@ if [[ "$*" == "whoami" ]]; then
   exit 0
 fi
 if [[ "$*" == "api-resources -o name" ]]; then
-  printf '%s\n' networkpolicies.networking.k8s.io
+  printf '%s\n' networkpolicies.networking.k8s.io securitycontextconstraints.security.openshift.io
   exit 0
 fi
 if [[ "$*" == "get namespaces -o json" ]]; then
   printf '{"items":[{"metadata":{"name":"app-a","labels":{"team":"blue"}}}]}\n'
   exit 0
 fi
+if [[ "$*" == "get securitycontextconstraints.security.openshift.io -o json" ]]; then
+  if [[ "${DENY_SCC:-0}" == 1 ]]; then
+    echo "Forbidden: securitycontextconstraints" >&2
+    exit 1
+  fi
+  printf '{"items":[{"kind":"SecurityContextConstraints","metadata":{"name":"restricted"},"runAsUser":{"type":"MustRunAsRange"}}]}\n'
+  exit 0
+fi
+if [[ "$*" == "get clusterroles.rbac.authorization.k8s.io -o json" ||
+      "$*" == "get clusterrolebindings.rbac.authorization.k8s.io -o json" ]]; then
+  printf '{"items":[]}\n'
+  exit 0
+fi
 [[ "$#" == 6 && "$1" == get && "$3" == -n && "$5" == -o ]] \
   || { echo "Unexpected oc arguments: $*" >&2; exit 1; }
 case "$6" in
   json)
+    case "$2" in
+      roles.rbac.authorization.k8s.io|rolebindings.rbac.authorization.k8s.io|serviceaccounts|\
+      deployments.apps|statefulsets.apps|daemonsets.apps|replicasets.apps|\
+      replicationcontrollers|jobs.batch|cronjobs.batch)
+        printf '{"items":[]}\n'
+        exit 0
+        ;;
+    esac
     if [[ "${NO_TLS_ROUTES:-0}" == 1 && "$2" == routes.route.openshift.io ]]; then
       printf '{"items":[]}\n'
       exit 0
@@ -210,6 +232,14 @@ for namespace in app-a app-b; do
     "$network" >/dev/null || fail "Missing network isolation inventory for $namespace"
   cluster_path="$(jq -r '.cluster_inventory' "$network")"
   [[ -f "$FIXTURE_DIR/integrated/$cluster_path" ]] || fail "Missing cluster network inventory"
+  security="$(find "$FIXTURE_DIR/integrated/$namespace/resources/security-context" -name inventory.json)"
+  jq -e --arg namespace "$namespace" \
+    '.namespace == $namespace and .pods.items[0].admitted_spec.containers[0].name == "web"
+     and .pods.items[0].admission.scc_status == "not_available"' \
+    "$security" >/dev/null || fail "Missing Pod security inventory for $namespace"
+  security_cluster="$(jq -r '.cluster_inventory' "$security")"
+  jq -e '.sccs.items[0].runAsUser.type == "MustRunAsRange"' \
+    "$FIXTURE_DIR/integrated/$security_cluster" >/dev/null || fail "Missing SCC inventory"
 done
 for namespace in app-a app-b; do
   capacity="$(find "$FIXTURE_DIR/integrated/$namespace/resources/capacity" \
@@ -248,6 +278,21 @@ done
 NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces app-f > "$FIXTURE_DIR/complete.log" \
   || fail "Successful network and TLS collection must return zero"
+
+if DENY_SCC=1 NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-g app-h" > "$FIXTURE_DIR/security.log" 2> "$FIXTURE_DIR/security-errors"; then
+  fail "Incomplete SCC evidence must return a nonzero status"
+else
+  [[ "$?" == 2 ]] || fail "Expected incomplete SCC evidence status 2"
+fi
+grep -q 'Security context collection incomplete' "$FIXTURE_DIR/security-errors" \
+  || fail "Missing SCC collection error"
+for namespace in app-g app-h; do
+  security="$(find "$FIXTURE_DIR/integrated/$namespace/resources/security-context" -name inventory.json)"
+  security_cluster="$(jq -r '.cluster_inventory' "$security")"
+  jq -e '.sccs | .status == "error" and .items == null' \
+    "$FIXTURE_DIR/integrated/$security_cluster" >/dev/null || fail "Denied SCC must not be empty"
+done
 
 if NO_RESOURCE_QUOTA=1 COLLECTION_PROGRESS_START=0 COLLECTION_PROGRESS_END=100 \
   bash "$FIXTURE_DIR/collectors/oc_collect_namespace.sh" \

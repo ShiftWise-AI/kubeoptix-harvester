@@ -196,6 +196,47 @@ without a ResourceQuota or LimitRange and records collection timestamps,
 resource versions, creation timestamps, and source resource kinds. A failed
 read is reported as an error rather than as an absent quota.
 
+### SCC and Pod security inventory
+
+Each selected namespace writes
+`<output_dir>/<namespace>/resources/security-context/run-<id>/inventory.json`,
+referencing `_cluster/security-context/run-<id>/inventory.json` through
+`cluster_inventory`. Both share a run ID. Cluster evidence contains SCC policy
+fields (including users/groups), ClusterRoles restricted to SCC `use` rules,
+and ClusterRoleBindings. Namespace evidence contains the corresponding Roles,
+RoleBindings, and ServiceAccount identities, never ServiceAccount tokens.
+Authorization associations preserve direct SCC and RBAC grant sources, including
+ServiceAccount groups and wildcard roles. They are observed grants, not access
+reviews: missing grants never mean denied, and failed reads mark authorization
+incomplete. No impersonation or SCC `use` permission is granted to the collector.
+
+Controller `declared_template` fields are read from persisted Deployments,
+DeploymentConfigs (when available), StatefulSets, DaemonSets, ReplicaSets,
+ReplicationControllers, Jobs, and CronJobs, not original submitted manifests.
+Pod `admitted_spec` records securityContext at Pod and container level, including
+init/ephemeral containers, UID/GID settings, capabilities, privileged,
+allowPrivilegeEscalation, SELinux, hostNetwork/hostPID/hostIPC, read-only root
+filesystems, and mount readOnly flags. Volume names and types are retained, but
+not Secret projections, inline volume data, environment variables, or arbitrary
+annotations. Mount flags describe configuration, not verified filesystem access.
+
+The effective SCC comes only from each persisted Pod's `openshift.io/scc`
+annotation. Owner UIDs associate Pods through ReplicaSets/Jobs to parent
+workloads, preserving different SCCs across replicas. No SCC is inferred from
+templates or grants when Pods or annotations are unavailable. Admission evidence
+describes persisted Pods, not admission audit logs, rejected requests, or the
+identity of every mutating admission plugin.
+
+Runtime UID, GID, and supplemental groups are preserved only when exposed by
+`status.*ContainerStatuses[].user.linux`; unavailable runtime identity is not
+replaced with configured runAsUser/runAsGroup or image defaults. Runtime
+capability sets and actual filesystem writability are not observed. SCC
+manifests, admitted configuration, and runtime observations remain distinct.
+SCC API absence is `not_available`; denied/failed reads are `error` with null
+items, not empty policies. Partial evidence persists and returns status 2 while
+collection continues for other namespaces. This inventory does not fetch Secrets
+or private keys. SCC rules and findings remain the responsibility of Core-AI.
+
 ### Network isolation inventory
 
 Each selected namespace writes
@@ -566,7 +607,7 @@ The anonymizer applies regular expressions for identifiers and contact data, tok
 
 ### OpenShift Deployment
 
-The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets and supported network isolation resources. Setting `rbac.createClusterRoleBinding=false` disables the bindings and chart-managed roles; provide the necessary permissions separately.
+The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets, supported network isolation resources, SCCs, and RBAC resources. Setting `rbac.createClusterRoleBinding=false` disables the bindings and chart-managed roles; provide the necessary permissions separately.
 
 ### Helm only
 

@@ -8,12 +8,14 @@
 - Inventories explicitly report missing quotas and LimitRanges and retain collection timestamps, source resources, resource versions, and creation timestamps.
 - Added network isolation inventories preserving NetworkPolicy rules and selectors, Pod and namespace labels, supported administrative and CNI-specific policies, and OpenShift network configuration. Cluster-wide evidence is stored separately.
 - Network inventories distinguish empty, unavailable, and uncollected or failed sources; effective network flows are not evaluated.
+- Added SCC manifests and RBAC grant evidence, authorized ServiceAccount associations, controller security templates, and per-Pod admission SCCs. Admitted security contexts and runtime UID/GID observations remain separate; no Secrets or private keys are collected by this inventory.
 
 ### Changed
 
 - Collection removes Secret manifests and redacts PEM private keys from retained artifacts, including artifacts left by previous runs.
 - TLS probe failures are recorded in the evidence and return a nonzero collection status.
 - Incomplete network isolation collection retains partial evidence and returns a nonzero status. The Helm chart grants list access to supported optional network policy APIs.
+- Incomplete SCC/security context collection retains partial evidence and returns status 2. Helm adds read-only SCC and RBAC list permissions, without granting SCC use or impersonation.
 
 ## v1.0.12 — 2026-12-15
 
