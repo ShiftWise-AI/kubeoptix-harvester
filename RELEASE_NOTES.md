@@ -17,6 +17,10 @@
 - Incomplete network isolation collection retains partial evidence and returns a nonzero status. The Helm chart grants list access to supported optional network policy APIs.
 - Incomplete SCC/security context collection retains partial evidence and returns status 2. Helm adds read-only SCC and RBAC list permissions, without granting SCC use or impersonation.
 
+### Fixed
+
+- SCC collection now accepts Roles and ClusterRoles with null rules as empty rule lists, preserving other grants instead of aborting collection.
+
 ## v1.0.12 — 2026-12-15
 
 ### Changed

@@ -165,6 +165,28 @@ class SecurityContextTests(unittest.TestCase):
         self.assertEqual(report["service_account_authorization"]["items"][0]["grants"], [])
 
     @patch.object(network.subprocess, "run")
+    def test_roles_with_null_missing_or_empty_rules_preserve_collection_and_grants(self, run):
+        for resource in ("roles.rbac.authorization.k8s.io",
+                         "clusterroles.rbac.authorization.k8s.io"):
+            self.resources.setdefault(resource, []).extend([
+                {"metadata": {"name": "null-rules"}, "rules": None},
+                {"metadata": {"name": "missing-rules"}},
+                {"metadata": {"name": "empty-rules"}, "rules": []},
+            ])
+        run.side_effect = self.oc
+        report, cluster, incomplete = security.collect_inventory("app", "123")
+
+        self.assertFalse(incomplete)
+        for source in (report["roles"], cluster["roles"]):
+            self.assertEqual(source["status"], "collected")
+            self.assertEqual([role["rules"] for role in source["items"][-3:]], [[], [], []])
+        self.assertEqual(report["service_account_authorization"]["status"], "collected")
+        grant = report["service_account_authorization"]["items"][0]["grants"][0]
+        self.assertEqual(grant["scc"], "restricted")
+        self.assertEqual([source["source"] for source in grant["sources"]],
+                         ["scc.users_or_groups", "rbac"])
+
+    @patch.object(network.subprocess, "run")
     def test_missing_scc_and_runtime_are_not_inferred_from_template_or_sa(self, run):
         del self.resources["pods"][0]["metadata"]["annotations"]["openshift.io/scc"]
         self.resources["pods"][0]["status"] = {}

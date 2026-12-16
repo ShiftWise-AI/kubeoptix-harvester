@@ -49,7 +49,7 @@ def scc_evidence(item):
 
 def role_evidence(item):
     rules = [
-        rule for rule in item.get("rules", [])
+        rule for rule in (item.get("rules") or [])
         if any(group in ("*", "security.openshift.io") for group in rule.get("apiGroups", []))
         and any(resource in ("*", "securitycontextconstraints")
                 for resource in rule.get("resources", []))
