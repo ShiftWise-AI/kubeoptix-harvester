@@ -10,7 +10,8 @@ Usage:
 Description:
   Executes the simplified collection for multiple namespaces and organizes the
   output by namespace/application.
-  Collects pod logs, namespace resources, and certificate metadata.
+  Collects pod logs, namespace resources, capacity inventories, and certificate
+  metadata.
 EOF
 }
 

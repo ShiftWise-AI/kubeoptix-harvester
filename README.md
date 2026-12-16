@@ -36,6 +36,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Collects worker node manifests from the cluster.
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
+- Records namespace ResourceQuota usage and limits, LimitRange defaults, and effective pod resource values.
 - Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
 - Collects TLS migration evidence and automatically probes Route TLS endpoints.
 - Removes common secret and sensitive data patterns from collected files.
@@ -101,7 +102,7 @@ kubeoptix-harvester/
 - `oc` authenticated to the target OpenShift/Kubernetes cluster.
 - Python 3 and Bash with standard shell utilities.
 - `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata collection.
-- Read permissions for the selected namespaces, including required Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
+- Read permissions for the selected namespaces, including ResourceQuotas, LimitRanges, Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
 - Helm 3 for chart installation; Podman or Docker is optional for building the container image.
 
 ## Quick Start
@@ -147,8 +148,9 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, certificate metadata, and TLS migration
-   evidence with `oc_collect_all_namespaces.sh`, including active Route probes.
+2. Collects the selected namespaces, capacity inventories, certificate metadata,
+   and TLS migration evidence with `oc_collect_all_namespaces.sh`, including
+   active Route probes.
 3. Scans YAML files for `kind: Secret` and reports them with the cleanup script in dry-run mode.
 
 The cleanup step does not delete files in the normal collection flow. To delete matching Secret manifests, run `oc_remove_secret_manifests.sh` without `--dry-run` after reviewing the output.
@@ -180,6 +182,19 @@ Individual collectors can be used when needed:
 ./collectors/oc_collect_namespaces.sh
 ./collectors/oc_remove_secret_manifests.sh -d ./output --dry-run
 ```
+
+### Namespace capacity inventory
+
+Each namespace collection writes
+`<output_dir>/<namespace>/resources/capacity/run-<unique-id>/inventory.json`.
+The inventory preserves each ResourceQuota's `spec` and `status` separately,
+including resource-specific `hard` and `used` values for CPU, memory, storage,
+and object counts. It records LimitRange specifications, including configured
+`default` and `defaultRequest` values, plus container requests and limits read
+from persisted Pod specs after admission. The report identifies namespaces
+without a ResourceQuota or LimitRange and records collection timestamps,
+resource versions, creation timestamps, and source resource kinds. A failed
+read is reported as an error rather than as an absent quota.
 
 ### Certificate metadata
 

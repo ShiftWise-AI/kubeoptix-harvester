@@ -95,8 +95,40 @@ mkdir "$FIXTURE_DIR/collectors"
 mkdir "$FIXTURE_DIR/src"
 cp "$ROOT/collectors/oc_collect_certificates.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/capacity_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
-printf '{"items":[]}\n' > "$FIXTURE_DIR/pods.json"
+jq -n '{items: [{
+  kind: "Pod", apiVersion: "v1",
+  metadata: {name: "app-pod", resourceVersion: "77"},
+  spec: {containers: [{
+    name: "web", image: "example/web",
+    resources: {
+      requests: {cpu: "250m", memory: "128Mi"},
+      limits: {cpu: "1", memory: "512Mi"}
+    }
+  }]}
+}]}' > "$FIXTURE_DIR/pods.json"
+jq -n '{items: [{
+  kind: "ResourceQuota", apiVersion: "v1",
+  metadata: {name: "app-quota", resourceVersion: "42"},
+  spec: {hard: {
+    "requests.cpu": "4", "requests.memory": "8Gi", "requests.storage": "100Gi",
+    pods: "20", "count/configmaps": "30"
+  }},
+  status: {hard: {"requests.cpu": "4", "requests.memory": "8Gi"},
+           used: {"requests.cpu": "1500m", "requests.memory": "2Gi",
+                  "requests.storage": "10Gi", pods: "3", "count/configmaps": "5"}}
+}]}' > "$FIXTURE_DIR/resourcequotas.json"
+jq -n '{items: [{
+  kind: "LimitRange", apiVersion: "v1",
+  metadata: {name: "container-defaults", resourceVersion: "9"},
+  spec: {limits: [{
+    type: "Container",
+    default: {cpu: "1", memory: "512Mi"},
+    defaultRequest: {cpu: "250m", memory: "128Mi"},
+    max: {cpu: "2", memory: "1Gi"}
+  }]}
+}]}' > "$FIXTURE_DIR/limitranges.json"
 sed "s|fixed_output_dir=\"/app/data/assessment\"|fixed_output_dir=\"$FIXTURE_DIR/integrated\"|" \
   "$ROOT/collectors/oc_collect_namespace.sh" > "$FIXTURE_DIR/collectors/oc_collect_namespace.sh"
 sed "s|OUTPUT_DIR=\"/app/data/assessment\"|OUTPUT_DIR=\"$FIXTURE_DIR/integrated\"|" \
@@ -111,6 +143,10 @@ fi
   || { echo "Unexpected oc arguments: $*" >&2; exit 1; }
 case "$6" in
   json)
+    if [[ "${NO_RESOURCE_QUOTA:-0}" == 1 && "$2" == resourcequotas ]]; then
+      printf '{"items":[]}\n'
+      exit 0
+    fi
     if [[ "${DENY_SECRETS:-0}" == 1 && "$2" == secrets ]]; then
       echo "Forbidden: secrets" >&2
       exit 1
@@ -143,8 +179,38 @@ for namespace in app-a app-b; do
          .extensions.subject_alternative_name.value[0] == "DNS:app.example.test")' \
     "$evidence" >/dev/null || fail "Missing structured TLS migration evidence for $namespace"
 done
+for namespace in app-a app-b; do
+  capacity="$(find "$FIXTURE_DIR/integrated/$namespace/resources/capacity" \
+    -path '*/run-*/inventory.json' -print -quit)"
+  [[ -n "$capacity" ]] || fail "Missing capacity inventory for $namespace"
+  jq -e --arg namespace "$namespace" '
+    .namespace == $namespace and
+    .resource_quotas.status == "configured" and
+    .resource_quotas.items[0].spec.hard["requests.cpu"] == "4" and
+    .resource_quotas.items[0].status.used["requests.cpu"] == "1500m" and
+    .resource_quotas.items[0].status.used["count/configmaps"] == "5" and
+    .limit_ranges.items[0].spec.limits[0].defaultRequest.cpu == "250m" and
+    .admitted_pod_resources[0].observation_stage == "after_admission" and
+    .admitted_pod_resources[0].containers[0].limits.memory == "512Mi" and
+    .sources[0].observed_at != null and
+    .resource_quotas.items[0].source.resource_version == "42"
+  ' "$capacity" >/dev/null || fail "Capacity inventory is incomplete for $namespace"
+done
 grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log" \
   || fail "Missing final namespace progress"
+
+if ! NO_RESOURCE_QUOTA=1 COLLECTION_PROGRESS_START=0 COLLECTION_PROGRESS_END=100 \
+  bash "$FIXTURE_DIR/collectors/oc_collect_namespace.sh" \
+  -n app-c > "$FIXTURE_DIR/no-quota.log" 2> "$FIXTURE_DIR/no-quota-errors"; then
+  cat "$FIXTURE_DIR/no-quota.log" >&2
+  cat "$FIXTURE_DIR/no-quota-errors" >&2
+  fail "Namespace collection failed without a ResourceQuota"
+fi
+no_quota="$(find "$FIXTURE_DIR/integrated/app-c/resources/capacity" \
+  -path '*/run-*/inventory.json' -print -quit)"
+[[ -n "$no_quota" ]] || fail "Missing inventory when no quota is configured"
+jq -e '.resource_quotas == {status: "not_configured", items: []}' "$no_quota" \
+  >/dev/null || fail "Missing quota must be explicitly reported"
 
 mkdir "$FIXTURE_DIR/evidence"
 printf '%s\n' '{"namespace":"app-a","evidence":[{"category":"pki","subject":"issuer","status":"passed","source":"operator","observed_at":"2026-01-02T03:04:05Z","details":{"operation":"revocation"},"references":[]}]}' \

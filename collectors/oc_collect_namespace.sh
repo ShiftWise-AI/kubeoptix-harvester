@@ -28,6 +28,7 @@ Description:
     - <namespace>/apps/<app>/<resource-type>/<item-name>.yaml
     - <namespace>/apps/__no_app__/... (items without an application label)
     - <namespace>/resources/<resource-type>/<item-name>.yaml
+    - <namespace>/resources/capacity/run-<unique-id>/inventory.json
     - <namespace>/resources/certificates/run-<unique-id>/...
     - <namespace>/resources/quantum-metadata/run-<unique-id>/evidence.json
 
@@ -544,6 +545,7 @@ main() {
   local script_dir
   script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
   local certificate_script="$script_dir/oc_collect_certificates.sh"
+  local capacity_script="$script_dir/../src/capacity_inventory.py"
   local quantum_script="$script_dir/../src/quantum_metadata.py"
 
   while [[ $# -gt 0 ]]; do
@@ -582,6 +584,7 @@ main() {
   command -v oc >/dev/null 2>&1 || fail "Command 'oc' not found"
   oc whoami >/dev/null 2>&1 || fail "No authenticated OpenShift session. Run: oc login"
   [[ -f "$certificate_script" ]] || fail "Certificate collection script not found: $certificate_script"
+  [[ -f "$capacity_script" ]] || fail "Capacity inventory script not found: $capacity_script"
   [[ -f "$quantum_script" ]] || fail "TLS evidence script not found: $quantum_script"
   for dependency in jq openssl base64 python3; do
     command -v "$dependency" >/dev/null 2>&1 || fail "Command '$dependency' not found"
@@ -597,10 +600,10 @@ main() {
   mkdir -p "$ns_dir"
 
   log "Starting simplified collection for namespace=$namespace"
-  log "Step 1/5: collecting namespace resources"
+  log "Step 1/6: collecting namespace resources"
   collect_additional_namespace_resources "$namespace" "$ns_dir"
 
-  log "Step 2/5: collecting core resource manifests"
+  log "Step 2/6: collecting core resource manifests"
   local core_resource_kinds=(
     deployment deploymentconfig statefulset configmap route
     service job replicaset hpa
@@ -610,10 +613,13 @@ main() {
     emit_collection_progress "$(( 30 + (index + 1) * 45 / ${#core_resource_kinds[@]} ))"
   done
 
-  log "Step 3/5: collecting application pod logs"
+  log "Step 3/6: collecting application pod logs"
   collect_pod_logs_grouped_by_app "$namespace" "$ns_dir" "$tail_lines"
 
-  log "Step 4/5: collecting certificate metadata"
+  log "Step 4/6: collecting namespace capacity inventory"
+  python3 "$capacity_script" -n "$namespace" -o "$output_dir"
+
+  log "Step 5/6: collecting certificate metadata"
   finish_status_line
   local certificate_output certificate_run
   certificate_output="$(bash "$certificate_script" -n "$namespace" -o "$output_dir")"
@@ -622,7 +628,7 @@ main() {
     || fail "Could not locate certificate metadata run"
   certificate_run="${certificate_output#\[INFO\] Certificate metadata collected in: }"
 
-  log "Step 5/5: collecting TLS migration evidence and probing Routes"
+  log "Step 6/6: collecting TLS migration evidence and probing Routes"
   finish_status_line
   local quantum_args=(-n "$namespace" -o "$output_dir" --certificates-run "$certificate_run")
   if [[ -n "$evidence_file" ]]; then
