@@ -288,6 +288,10 @@ namespaces selected for collection. Collection is not an atomic cluster snapshot
 Each source reports `collected` with its items, `not_configured` with an empty
 array after a successful list, `not_available` when discovery confirms the API
 is absent, or `error`/`not_collected` with null items on read/discovery failure.
+Network, SCC and RBAC list sources also include `collection_status`:
+`collected`, `empty`, `not_available`, `not_collected`, `not_authorized`, or
+`failed`. A successful empty list does not prove that a particular object was
+absent. Their API command errors omit the raw server response.
 An inaccessible source or failed API discovery returns status 2 while retaining
 partial evidence and continuing with other namespaces. This inventory does not
 calculate effective connectivity or account for all possible vendor-specific

@@ -37,6 +37,15 @@ class QuantumMetadataTests(unittest.TestCase):
         self.assertEqual(namespace, "app")
         return self.routes if kind == "routes.route.openshift.io" else self.pods
 
+    @patch.object(metadata.subprocess, "run")
+    def test_denied_read_does_not_expose_server_message(self, run):
+        run.side_effect = subprocess.CalledProcessError(
+            1, ["oc"], stderr="Forbidden: secret-token"
+        )
+        with self.assertRaisesRegex(ValueError, "Forbidden") as error:
+            metadata.oc_items("pods", "app")
+        self.assertNotIn("secret-token", str(error.exception))
+
     @patch.object(metadata, "probe_tls")
     @patch.object(metadata, "oc_items")
     def test_passive_evidence_preserves_both_declarations_and_never_probes(self, get, probe):

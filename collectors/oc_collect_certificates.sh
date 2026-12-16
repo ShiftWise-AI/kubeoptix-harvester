@@ -137,7 +137,7 @@ RUN_DIR="$(mktemp -d "$OUTPUT_DIR/$NAMESPACE/resources/certificates/run-XXXXXXXX
 ERRORS=0
 
 for kind in secrets configmaps routes.route.openshift.io; do
-  if ! payload="$(oc get "$kind" -n "$NAMESPACE" -o json)"; then
+  if ! payload="$(oc get "$kind" -n "$NAMESPACE" -o json 2>/dev/null)"; then
     printf 'ERROR: Could not read %s in namespace %s\n' "$kind" "$NAMESPACE" >&2
     ERRORS=1
     continue

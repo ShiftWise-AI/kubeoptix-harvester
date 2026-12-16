@@ -44,7 +44,7 @@ fi
 [[ "$#" == 6 && "$1" == get && "$3" == -n && "$4" == app-a && "$5" == -o && "$6" == json ]] \
   || { echo "Unexpected oc arguments" >&2; exit 1; }
 if [[ "${DENY_CONFIGMAPS:-0}" == 1 && "$2" == configmaps ]]; then
-  echo "Forbidden: configmaps" >&2
+  echo "Forbidden: secret-token" >&2
   exit 1
 fi
 cat "$FIXTURE_DIR/$2.json"
@@ -88,6 +88,7 @@ if DENY_CONFIGMAPS=1 bash "$COLLECTOR" -n app-a -o "$FIXTURE_DIR/denied" \
   fail "Read failures must return nonzero"
 fi
 grep -q 'Collection incomplete' "$FIXTURE_DIR/errors" || fail "Missing partial collection error"
+! grep -q 'secret-token' "$FIXTURE_DIR/errors" || fail "Sensitive server message was exposed"
 [[ "$(find "$FIXTURE_DIR/denied" -name '*.txt' | wc -l)" == 5 ]] \
   || fail "Independent resource kinds should still be collected"
 

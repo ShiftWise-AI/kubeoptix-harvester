@@ -46,7 +46,12 @@ def oc_items(kind, namespace):
             check=True, capture_output=True, text=True,
         )
     except subprocess.CalledProcessError as exc:
-        raise ValueError(f"could not read {kind}: {exc.stderr.strip()}") from exc
+        detail = (
+            "Forbidden or Unauthorized"
+            if re.search(r"\b(forbidden|unauthorized)\b", exc.stderr or "", re.IGNORECASE)
+            else f"exit status {exc.returncode}"
+        )
+        raise ValueError(f"could not read {kind}: {detail}") from exc
     data = json.loads(result.stdout)
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         raise ValueError(f"invalid {kind} response: items must be a list")
