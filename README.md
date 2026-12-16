@@ -148,12 +148,12 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, capacity inventories, certificate metadata,
-   and TLS migration evidence with `oc_collect_all_namespaces.sh`, including
-   active Route probes.
+2. Collects the selected namespaces, capacity inventories, network isolation
+   evidence, certificate metadata, and TLS migration evidence with
+   `oc_collect_all_namespaces.sh`, including active Route probes.
 3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
 
-Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If TLS probes fail, evidence is retained but the collection command returns a nonzero status.
+Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If network evidence is incomplete or TLS probes fail, evidence is retained but the collection command returns a nonzero status.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
@@ -195,6 +195,44 @@ from persisted Pod specs after admission. The report identifies namespaces
 without a ResourceQuota or LimitRange and records collection timestamps,
 resource versions, creation timestamps, and source resource kinds. A failed
 read is reported as an error rather than as an absent quota.
+
+### Network isolation inventory
+
+Each selected namespace writes
+`<output_dir>/<namespace>/resources/network-isolation/run-<id>/inventory.json`.
+Its `cluster_inventory` is a path relative to the output root, pointing to
+`_cluster/network-isolation/run-<id>/inventory.json`. Both files share the
+same run ID. A separate cluster snapshot is taken for each namespace, so
+snapshots can reflect changes between collections.
+
+The namespaced inventory preserves complete Kubernetes NetworkPolicy objects,
+including default-deny policies, selectors, every ingress and egress rule,
+ipBlocks, ports and protocols. It also collects installed OpenShift
+EgressFirewall and EgressNetworkPolicy, Calico NetworkPolicy, and Cilium
+NetworkPolicy APIs. Pod labels, IPs, host-network status and identity are
+recorded for the selected namespace. The separate cluster inventory includes
+namespace identities and labels, OpenShift Network configuration (`spec` and
+`status`, including the network type), and installed AdminNetworkPolicy,
+BaselineAdminNetworkPolicy, Calico GlobalNetworkPolicy and Cilium
+ClusterwideNetworkPolicy resources. Selectors remain in the original policy
+objects; namespace labels cover all namespaces, but pod labels cover only
+namespaces selected for collection. Collection is not an atomic cluster snapshot.
+
+Each source reports `collected` with its items, `not_configured` with an empty
+array after a successful list, `not_available` when discovery confirms the API
+is absent, or `error`/`not_collected` with null items on read/discovery failure.
+An inaccessible source or failed API discovery returns status 2 while retaining
+partial evidence and continuing with other namespaces. This inventory does not
+calculate effective connectivity or account for all possible vendor-specific
+policies; `effective_flow` is explicitly `not_collected`. API availability
+does not establish which CNI is enforcing traffic.
+
+The service account needs list access to Pods and NetworkPolicies in selected
+namespaces, Namespaces cluster-wide, the OpenShift Network configuration, and
+the installed optional policy resources. The chart adds a narrowly scoped
+cluster role for the optional policy APIs and Network configuration when
+`rbac.createClusterRoleBinding` is enabled; the configured cluster-reader role
+must provide the core resource permissions.
 
 ### Certificate metadata
 
@@ -528,7 +566,7 @@ The anonymizer applies regular expressions for identifiers and contact data, tok
 
 ### OpenShift Deployment
 
-The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets in all namespaces. Setting `rbac.createClusterRoleBinding=false` disables both bindings and the chart-managed Secrets role; provide the necessary permissions separately.
+The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets and supported network isolation resources. Setting `rbac.createClusterRoleBinding=false` disables the bindings and chart-managed roles; provide the necessary permissions separately.
 
 ### Helm only
 
