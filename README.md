@@ -36,6 +36,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Collects worker node manifests from the cluster.
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
+- Records namespace ResourceQuota usage and limits, LimitRange defaults, and effective pod resource values.
 - Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
 - Collects TLS migration evidence and automatically probes Route TLS endpoints.
 - Removes common secret and sensitive data patterns from collected files.
@@ -101,7 +102,7 @@ kubeoptix-harvester/
 - `oc` authenticated to the target OpenShift/Kubernetes cluster.
 - Python 3 and Bash with standard shell utilities.
 - `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata collection.
-- Read permissions for the selected namespaces, including required Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
+- Read permissions for the selected namespaces, including ResourceQuotas, LimitRanges, Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
 - Helm 3 for chart installation; Podman or Docker is optional for building the container image.
 
 ## Quick Start
@@ -147,11 +148,12 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, certificate metadata, and TLS migration
-   evidence with `oc_collect_all_namespaces.sh`, including active Route probes.
-3. Scans YAML files for `kind: Secret` and reports them with the cleanup script in dry-run mode.
+2. Collects the selected namespaces, capacity inventories, certificate metadata,
+   and TLS migration evidence with `oc_collect_all_namespaces.sh`, including
+   active Route probes.
+3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
 
-The cleanup step does not delete files in the normal collection flow. To delete matching Secret manifests, run `oc_remove_secret_manifests.sh` without `--dry-run` after reviewing the output.
+Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If TLS probes fail, evidence is retained but the collection command returns a nonzero status.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
@@ -181,6 +183,19 @@ Individual collectors can be used when needed:
 ./collectors/oc_remove_secret_manifests.sh -d ./output --dry-run
 ```
 
+### Namespace capacity inventory
+
+Each namespace collection writes
+`<output_dir>/<namespace>/resources/capacity/run-<unique-id>/inventory.json`.
+The inventory preserves each ResourceQuota's `spec` and `status` separately,
+including resource-specific `hard` and `used` values for CPU, memory, storage,
+and object counts. It records LimitRange specifications, including configured
+`default` and `defaultRequest` values, plus container requests and limits read
+from persisted Pod specs after admission. The report identifies namespaces
+without a ResourceQuota or LimitRange and records collection timestamps,
+resource versions, creation timestamps, and source resource kinds. A failed
+read is reported as an error rather than as an absent quota.
+
 ### Certificate metadata
 
 The namespace collector runs the certificate collector automatically. It can
@@ -192,8 +207,11 @@ bash collectors/oc_collect_certificates.sh -n app-a -o ./output
 
 Read access to all three resource kinds is required. Ensure the configured
 service account has permission to list Secrets in the selected namespaces;
-do not grant wider access than needed. An inaccessible resource or malformed
-certificate makes the namespace collection fail and leaves partial results.
+do not grant wider access than needed. The Helm chart grants this permission
+cluster-wide when `rbac.createClusterRoleBinding` is enabled. Listing Secrets
+exposes their complete contents, including private keys, not just certificate
+metadata. An inaccessible resource or malformed certificate makes the namespace
+collection fail and leaves partial results.
 
 It scans PEM certificate blocks in Secret `data`, ConfigMap `data` and
 `binaryData`, and Route `certificate`, `caCertificate`, and
@@ -497,9 +515,9 @@ The health endpoint works from a repository checkout. Collection endpoints invok
 
 ### Sanitization and Data Handling
 
-Secret manifest removal and value anonymization are separate operations:
+Secret-manifest removal, private-key redaction, and value anonymization are separate operations:
 
-- `oc_remove_secret_manifests.sh` detects YAML files whose `kind` line is `Secret`. It reports matches in dry-run mode and deletes them only without `--dry-run`.
+- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`, redacts PEM private-key blocks, and removes files when a key cannot be redacted. `--dry-run` reports matches without changing them.
 - `src/anonymization.py` is not called automatically by `run-ocp.sh` or the API. Run it manually against a copied or reviewed directory:
 
 ```bash
@@ -510,7 +528,7 @@ The anonymizer applies regular expressions for identifiers and contact data, tok
 
 ### OpenShift Deployment
 
-The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role.
+The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets in all namespaces. Setting `rbac.createClusterRoleBinding=false` disables both bindings and the chart-managed Secrets role; provide the necessary permissions separately.
 
 ### Helm only
 
@@ -520,7 +538,7 @@ helm upgrade --install kubeoptix-harvester ./helm/kubeoptix-harvester \
   -f ./helm/kubeoptix-harvester/values.example.yaml
 ```
 
-The chart can create the namespace, `ImageStream`, `BuildConfig`, service account, optional `ClusterRoleBinding`, `StatefulSet`, `Service`, and PVC. Set `build.sourceSecret.create=true` and provide the Git username/token when the source repository is private.
+The chart can create the namespace, `ImageStream`, `BuildConfig`, service account, optional cluster roles and bindings, `StatefulSet`, `Service`, and PVC. Set `build.sourceSecret.create=true` and provide the Git username/token when the source repository is private.
 
 ### Installation helper
 
@@ -573,9 +591,9 @@ Contributions are welcome. Read the repository's [CONTRIBUTING.md](CONTRIBUTING.
 ## Security
 
 > [!WARNING]
-> Collection may read sensitive cluster resources, including Secrets. The certificate collector stores metadata rather than PEM/private-key content, but the namespace collector separately exports ConfigMap and Route manifests that may themselves contain sensitive data. Active TLS Route probes run by default; only collect from namespaces and endpoints for which you are authorized.
+> Collection may read sensitive cluster resources, including Secrets. Secret manifests are removed and PEM private-key blocks are redacted before collected namespace artifacts are retained. ConfigMaps and Route manifests may still contain other sensitive data. Active TLS Route probes run by default; only collect from namespaces and endpoints for which you are authorized.
 
-Secret-manifest deletion is a separate operation and defaults to dry-run in the collection flow. Review results before requesting deletion. Regex-based anonymization is not a guarantee that all sensitive data has been removed. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
+The collection flow removes Secret manifests and redacts PEM private keys automatically. Other sensitive values may still be present; review artifacts and use the anonymizer where appropriate. Regex-based anonymization is not a guarantee that all sensitive data has been removed. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
 
 ## License
 
