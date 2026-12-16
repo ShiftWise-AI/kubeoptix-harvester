@@ -26,7 +26,7 @@ COLLECT_SCRIPT="$SCRIPT_DIR/collectors/oc_collect_all_namespaces.sh"
 COLLECT_WORKNODES_SCRIPT="$SCRIPT_DIR/collectors/oc_collect_worknodes.sh"
 REMOVE_SECRETS_SCRIPT="$SCRIPT_DIR/collectors/oc_remove_secret_manifests.sh"
 REQUIREMENTS_FILE="$SCRIPT_DIR/requirements.txt"
-#VENV_DIR="$SCRIPT_DIR/.venv"
+VENV_DIR="$SCRIPT_DIR/.venv"
 
 OUTPUT_DIR=""
 REQUESTED_OUTPUT_DIR=""
@@ -36,6 +36,16 @@ FIXED_OUTPUT_DIR="/app/data/assessment"
 
 normalize_output_dir() {
   printf '%s' "$FIXED_OUTPUT_DIR"
+}
+
+cleanup_sensitive_artifacts_on_exit() {
+  local status=$?
+  trap - EXIT
+  if ! bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"; then
+    printf 'ERROR: Could not sanitize collected artifacts in %s\n' "$ARTIFACTS_DIR" >&2
+    status=1
+  fi
+  exit "$status"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -76,6 +86,10 @@ if [[ -n "$REQUESTED_OUTPUT_DIR" && "$REQUESTED_OUTPUT_DIR" != "$FIXED_OUTPUT_DI
   echo "[WARN] Ignoring custom output directory and using fixed path: $FIXED_OUTPUT_DIR"
 fi
 
+trap cleanup_sensitive_artifacts_on_exit EXIT
+echo "[INFO] Removing sensitive artifacts left by previous runs..."
+bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"
+
 # Remove only legacy artifact roots that should no longer be generated.
 find "/app/data" -mindepth 1 -maxdepth 1 -type d -name 'oc-health-artifacts-*' -exec rm -rf {} +
 
@@ -105,9 +119,10 @@ bash "$COLLECT_WORKNODES_SCRIPT" -o "$ARTIFACTS_DIR"
 echo "[INFO] Step 2/3: collecting namespace artifacts..."
 bash "$COLLECT_SCRIPT" "${collect_args[@]}"
 
-echo "[INFO] Step 3/3: removing secret manifests..."
-bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR" --dry-run
+echo "[INFO] Step 3/3: sanitizing sensitive artifacts..."
+bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"
 
+trap - EXIT
 printf '\n'
 echo "[INFO] Collection finished successfully."
 echo "[INFO] Final artifacts directory: $ARTIFACTS_DIR"

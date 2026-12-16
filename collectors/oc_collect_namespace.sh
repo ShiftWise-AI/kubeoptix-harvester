@@ -547,6 +547,7 @@ main() {
   local certificate_script="$script_dir/oc_collect_certificates.sh"
   local capacity_script="$script_dir/../src/capacity_inventory.py"
   local quantum_script="$script_dir/../src/quantum_metadata.py"
+  local sanitizer_script="$script_dir/oc_remove_secret_manifests.sh"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -586,6 +587,7 @@ main() {
   [[ -f "$certificate_script" ]] || fail "Certificate collection script not found: $certificate_script"
   [[ -f "$capacity_script" ]] || fail "Capacity inventory script not found: $capacity_script"
   [[ -f "$quantum_script" ]] || fail "TLS evidence script not found: $quantum_script"
+  [[ -f "$sanitizer_script" ]] || fail "Artifact sanitizer not found: $sanitizer_script"
   for dependency in jq openssl base64 python3; do
     command -v "$dependency" >/dev/null 2>&1 || fail "Command '$dependency' not found"
   done
@@ -598,6 +600,7 @@ main() {
 
   local ns_dir="$output_dir/$namespace"
   mkdir -p "$ns_dir"
+  bash "$sanitizer_script" -d "$ns_dir"
 
   log "Starting simplified collection for namespace=$namespace"
   log "Step 1/6: collecting namespace resources"
@@ -615,6 +618,8 @@ main() {
 
   log "Step 3/6: collecting application pod logs"
   collect_pod_logs_grouped_by_app "$namespace" "$ns_dir" "$tail_lines"
+  log "Sanitizing collected namespace artifacts"
+  bash "$sanitizer_script" -d "$ns_dir"
 
   log "Step 4/6: collecting namespace capacity inventory"
   python3 "$capacity_script" -n "$namespace" -o "$output_dir"
@@ -634,11 +639,23 @@ main() {
   if [[ -n "$evidence_file" ]]; then
     quantum_args+=(--evidence-file "$evidence_file")
   fi
-  python3 "$quantum_script" "${quantum_args[@]}"
+  local quantum_status=0
+  if python3 "$quantum_script" "${quantum_args[@]}"; then
+    quantum_status=0
+  else
+    quantum_status=$?
+    [[ "$quantum_status" -eq 2 ]] \
+      || fail "TLS evidence collection failed with exit code $quantum_status"
+  fi
   emit_collection_progress 100
 
-  log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
+  if [[ "$quantum_status" -eq 2 ]]; then
+    log "Collection artifacts saved, but TLS evidence is incomplete: $ns_dir"
+  else
+    log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
+  fi
   finish_status_line
+  return "$quantum_status"
 }
 
 main "$@"

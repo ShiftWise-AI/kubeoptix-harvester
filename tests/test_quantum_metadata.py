@@ -70,6 +70,7 @@ class QuantumMetadataTests(unittest.TestCase):
         })
         self.assertEqual(report["routes"][0]["tls_observation"]["status"], "handshake_or_verification_failed")
         self.assertEqual(report["routes"][0]["tls_observation"]["verification_error"], "certificate expired")
+        self.assertEqual(report["routes"][0]["tls_observation"]["failure_reason"], "certificate expired")
         self.assertIsNone(report["routes"][1]["tls_observation"])
         self.assertEqual(report["tls_client"], "OpenSSL test")
         self.assertEqual(run.call_count, 2)
@@ -88,10 +89,22 @@ class QuantumMetadataTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
     @patch.object(metadata.subprocess, "run")
+    def test_connection_failure_is_recorded(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            [], 1, "", "connect: Connection refused\n",
+        )
+
+        observation = metadata.probe_tls("web.example.test")
+
+        self.assertEqual(observation["status"], "handshake_or_verification_failed")
+        self.assertEqual(observation["failure_reason"], "connect: Connection refused")
+
+    @patch.object(metadata.subprocess, "run")
     def test_timeout_is_incomplete_evidence(self, run):
         run.side_effect = subprocess.TimeoutExpired("openssl", 10)
         observation = metadata.probe_tls("web.example.test")
         self.assertEqual(observation["status"], "timeout")
+        self.assertEqual(observation["failure_reason"], "TLS probe timed out")
         self.assertIsNone(observation["protocol"])
 
     def test_real_verified_tls_handshake(self):
@@ -243,14 +256,20 @@ class QuantumMetadataTests(unittest.TestCase):
         self.assertEqual(report["tls_probe_summary"]["attempted"], 0)
 
     @patch.object(metadata, "collect")
-    def test_cli_writes_private_report_and_continues_after_probe_error(self, collect):
-        collect.return_value = ({"routes": [{"tls_observation": {"status": "timeout"}}]}, True)
+    def test_cli_writes_report_and_returns_failure_after_probe_error(self, collect):
+        collect.return_value = (
+            {
+                "routes": [{"tls_observation": {"status": "timeout"}}],
+                "tls_probe_summary": {"status": "incomplete"},
+            },
+            True,
+        )
         with tempfile.TemporaryDirectory() as directory:
             previous_umask = os.umask(0o077)
             try:
                 with patch.object(sys, "argv", ["quantum_metadata.py", "-n", "app", "-o", directory,
                                                "--probe-routes"]):
-                    self.assertEqual(metadata.main(), 0)
+                    self.assertEqual(metadata.main(), 2)
             finally:
                 os.umask(previous_umask)
             output, = Path(directory).glob("app/resources/quantum-metadata/run-*/evidence.json")

@@ -151,9 +151,9 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 2. Collects the selected namespaces, capacity inventories, certificate metadata,
    and TLS migration evidence with `oc_collect_all_namespaces.sh`, including
    active Route probes.
-3. Scans YAML files for `kind: Secret` and reports them with the cleanup script in dry-run mode.
+3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
 
-The cleanup step does not delete files in the normal collection flow. To delete matching Secret manifests, run `oc_remove_secret_manifests.sh` without `--dry-run` after reviewing the output.
+Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If TLS probes fail, evidence is retained but the collection command returns a nonzero status.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
@@ -515,9 +515,9 @@ The health endpoint works from a repository checkout. Collection endpoints invok
 
 ### Sanitization and Data Handling
 
-Secret manifest removal and value anonymization are separate operations:
+Secret-manifest removal, private-key redaction, and value anonymization are separate operations:
 
-- `oc_remove_secret_manifests.sh` detects YAML files whose `kind` line is `Secret`. It reports matches in dry-run mode and deletes them only without `--dry-run`.
+- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`, redacts PEM private-key blocks, and removes files when a key cannot be redacted. `--dry-run` reports matches without changing them.
 - `src/anonymization.py` is not called automatically by `run-ocp.sh` or the API. Run it manually against a copied or reviewed directory:
 
 ```bash
@@ -591,9 +591,9 @@ Contributions are welcome. Read the repository's [CONTRIBUTING.md](CONTRIBUTING.
 ## Security
 
 > [!WARNING]
-> Collection may read sensitive cluster resources, including Secrets. The certificate collector stores metadata rather than PEM/private-key content, but the namespace collector separately exports ConfigMap and Route manifests that may themselves contain sensitive data. Active TLS Route probes run by default; only collect from namespaces and endpoints for which you are authorized.
+> Collection may read sensitive cluster resources, including Secrets. Secret manifests are removed and PEM private-key blocks are redacted before collected namespace artifacts are retained. ConfigMaps and Route manifests may still contain other sensitive data. Active TLS Route probes run by default; only collect from namespaces and endpoints for which you are authorized.
 
-Secret-manifest deletion is a separate operation and defaults to dry-run in the collection flow. Review results before requesting deletion. Regex-based anonymization is not a guarantee that all sensitive data has been removed. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
+The collection flow removes Secret manifests and redacts PEM private keys automatically. Other sensitive values may still be present; review artifacts and use the anonymizer where appropriate. Regex-based anonymization is not a guarantee that all sensitive data has been removed. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
 
 ## License
 

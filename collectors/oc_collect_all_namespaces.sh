@@ -72,6 +72,7 @@ mkdir -p "$OUTPUT_DIR"
 read -ra NAMESPACE_LIST <<< "$NAMESPACES"
 TOTAL_NAMESPACES=${#NAMESPACE_LIST[@]}
 (( TOTAL_NAMESPACES > 0 )) || fail "At least one namespace is required"
+COLLECTION_INCOMPLETE=0
 
 if [[ -n "$EVIDENCE_DIR" ]]; then
   for ns in "${NAMESPACE_LIST[@]}"; do
@@ -91,9 +92,23 @@ for index in "${!NAMESPACE_LIST[@]}"; do
   if [[ -n "$EVIDENCE_DIR" ]]; then
     collect_args+=(--evidence-file "$EVIDENCE_DIR/$ns.json")
   fi
-  COLLECTION_PROGRESS_START="$progress_start" \
+  if COLLECTION_PROGRESS_START="$progress_start" \
     COLLECTION_PROGRESS_END="$progress_end" \
-    bash "$COLLECT_SCRIPT" "${collect_args[@]}"
+    bash "$COLLECT_SCRIPT" "${collect_args[@]}"; then
+    :
+  else
+    status=$?
+    if (( status == 2 )); then
+      COLLECTION_INCOMPLETE=1
+    else
+      exit "$status"
+    fi
+  fi
 done
+
+if (( COLLECTION_INCOMPLETE )); then
+  echo "[ERROR] Collection completed with incomplete TLS evidence" >&2
+  exit 2
+fi
 
 echo "[INFO] Collection completed in: $OUTPUT_DIR"

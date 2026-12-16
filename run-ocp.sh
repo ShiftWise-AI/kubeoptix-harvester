@@ -35,6 +35,16 @@ require_cmd() {
   command -v "$1" >/dev/null 2>&1 || fail "Required command not found: $1"
 }
 
+cleanup_sensitive_artifacts_on_exit() {
+  local status=$?
+  trap - EXIT
+  if ! bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"; then
+    printf 'ERROR: Could not sanitize collected artifacts in %s\n' "$ARTIFACTS_DIR" >&2
+    status=1
+  fi
+  exit "$status"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --namespaces)
@@ -93,6 +103,10 @@ fi
 [[ -f "$COLLECT_WORKNODES_SCRIPT" ]] || fail "Worker node collection script not found: $COLLECT_WORKNODES_SCRIPT"
 [[ -f "$REMOVE_SECRETS_SCRIPT" ]] || fail "Secret removal script not found: $REMOVE_SECRETS_SCRIPT"
 
+trap cleanup_sensitive_artifacts_on_exit EXIT
+echo "[INFO] Removing sensitive artifacts left by previous runs..."
+bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"
+
 echo "[INFO] Step 1/3: collecting worker node YAMLs..."
 bash "$COLLECT_WORKNODES_SCRIPT" -o "$ARTIFACTS_DIR"
 echo "[PROGRESS] 10"
@@ -101,10 +115,11 @@ echo "[INFO] Step 2/3: collecting namespace artifacts..."
 bash "$COLLECT_SCRIPT" "${collect_args[@]}"
 echo "[PROGRESS] 90"
 
-echo "[INFO] Step 3/3: removing secret manifests..."
-bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR" --dry-run
+echo "[INFO] Step 3/3: sanitizing sensitive artifacts..."
+bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"
 echo "[PROGRESS] 100"
 
+trap - EXIT
 printf '\n'
 echo "[INFO] Collection finished successfully."
 echo "[INFO] Final artifacts directory: $ARTIFACTS_DIR"

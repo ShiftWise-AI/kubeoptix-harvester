@@ -359,7 +359,7 @@ def workload_associations(namespace, routes, pods, certificates):
 def probe_tls(host, port=443):
     if not isinstance(host, str) or not HOSTNAME.fullmatch(host):
         return {"status": "invalid_host", "protocol": None, "cipher": None, "key_exchange": None,
-                "verification_error": None}
+                "verification_error": None, "failure_reason": None}
     try:
         result = subprocess.run(
             ["openssl", "s_client", "-connect", f"{host}:{port}", "-servername", host,
@@ -368,7 +368,7 @@ def probe_tls(host, port=443):
         )
     except subprocess.TimeoutExpired:
         return {"status": "timeout", "protocol": None, "cipher": None, "key_exchange": None,
-                "verification_error": None}
+                "verification_error": None, "failure_reason": "TLS probe timed out"}
     output = result.stdout + "\n" + result.stderr
     fields = {}
     for line in output.splitlines():
@@ -380,12 +380,24 @@ def probe_tls(host, port=443):
     negotiated_group = next(
         (value for name, value in fields.items() if name.startswith("Negotiated TLS")), None,
     )
+    verification_error = fields.get("Verification error")
+    failure_reason = verification_error
+    if result.returncode and not failure_reason:
+        failure_reason = next(
+            (
+                line.strip()[:500]
+                for line in reversed(output.splitlines())
+                if re.search(r"connect:|error:|failed|refused|unreachable|timed out", line, re.I)
+            ),
+            None,
+        )
     return {
         "status": "verified" if result.returncode == 0 else "handshake_or_verification_failed",
         "protocol": fields.get("Protocol version"),
         "cipher": fields.get("Ciphersuite"),
         "key_exchange": negotiated_group or fields.get("Server Temp Key") or fields.get("Peer Temp Key"),
-        "verification_error": fields.get("Verification error"),
+        "verification_error": verification_error,
+        "failure_reason": failure_reason,
     }
 
 
@@ -527,7 +539,11 @@ def main():
             destination.write("\n")
         print(f"Evidence written to {output}")
         if probe_failed:
-            print("WARNING: one or more TLS probes failed; evidence is incomplete", file=sys.stderr)
+            print(
+                "ERROR: one or more TLS probes failed; evidence is incomplete",
+                file=sys.stderr,
+            )
+            return 2
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: quantum metadata collection failed: {exc}", file=sys.stderr)
