@@ -78,7 +78,7 @@ def proxy():
         sys.stdout.buffer.write(result.stdout)
         sys.stderr.buffer.write(result.stderr)
     if args and args[0] in ("get", "logs", "api-resources"):
-        if resource and not re.fullmatch(r"[a-zA-Z0-9._/-]+", resource):
+        if resource and not re.fullmatch(r"[a-zA-Z0-9._/:-]+", resource):
             resource = None
         namespace = None
         for flag in ("-n", "--namespace"):
@@ -92,6 +92,10 @@ def proxy():
             "namespace": namespace, "collection_start": start,
             "collection_end": timestamp(), "status": status,
         }
+        artifact_path = os.environ.get("HARVESTER_ARTIFACT_PATH")
+        if artifact_path:
+            root = Path(os.environ["HARVESTER_OUTPUT_ROOT"]).resolve()
+            event["artifact_path"] = str(Path(artifact_path).resolve().relative_to(root))
         if "-o" in args and args.index("-o") + 1 < len(args):
             output_format = args[args.index("-o") + 1]
             event["output_format"] = output_format if output_format in ("json", "yaml", "name") else "other"
@@ -130,47 +134,6 @@ def artifact_identity(path):
     }
     kind = aliases.get(kind, kind)
     return (namespace, kind, name[:-5]), origin
-
-
-def artifact_source(path, events):
-    parts = Path(path).parts
-    identity = artifact_identity(path)
-    if identity:
-        (namespace, kind, name), origin = identity
-        aliases = {
-            "deployments": ("deployment", "deployments"),
-            "deploymentconfigs": ("deploymentconfig", "deploymentconfigs"),
-            "statefulsets": ("statefulset", "statefulsets"),
-            "configmaps": ("configmap", "configmaps"),
-            "routes": ("route", "routes"),
-            "services": ("service", "services"),
-            "jobs": ("job", "jobs"),
-            "replicasets": ("replicaset", "replicasets"),
-            "hpa": ("hpa", "horizontalpodautoscaler", "horizontalpodautoscalers"),
-        }
-        kinds = aliases.get(kind, (kind.split(".")[0],))
-        matches = []
-        for index in range(len(events) - 1, -1, -1):
-            event = events[index]
-            resource, separator, item = (event["resource"] or "").partition("/")
-            if (separator and item == name and resource.split(".")[0] in kinds
-                    and event["namespace"] == namespace and event["command"] == "oc get"):
-                matches.append(index)
-        if matches:
-            return matches[1] if origin == "resources" and len(matches) > 1 else matches[0]
-    if len(parts) == 5 and parts[1] == "apps" and parts[3] == "pod-logs":
-        for index in range(len(events) - 1, -1, -1):
-            event = events[index]
-            if (event["command"] == "oc logs" and event["namespace"] == parts[0]
-                    and event["resource"] == Path(parts[4]).stem):
-                return index
-    if len(parts) == 2 and parts[0] == "worknodes" and parts[1].endswith(".yaml"):
-        for index in range(len(events) - 1, -1, -1):
-            event = events[index]
-            if (event["command"] == "oc get" and event["resource"] == "node"
-                    and event["name"] == Path(parts[1]).stem):
-                return index
-    return None
 
 
 def api_version(path):
@@ -297,6 +260,9 @@ def run_collection(root, command):
             ):
                 client_version = None
                 version_status = "failed"
+            elif client_version.lower() in ("unknown", "unknown-version"):
+                client_version = None
+                version_status = "not_available"
         except (ValueError, UnicodeDecodeError, AttributeError):
             version_status = "failed"
 
@@ -308,6 +274,7 @@ def run_collection(root, command):
             "HARVESTER_METADATA_ACTIVE": "1",
             "HARVESTER_REAL_OC": real_oc,
             "HARVESTER_EVENT_FILE": str(journal),
+            "HARVESTER_OUTPUT_ROOT": str(root.resolve()),
             "HARVESTER_SNAPSHOT_FILE": str(Path(directory) / "snapshot.json"),
             "PATH": str(Path(__file__).parent / "metadata-bin") + os.pathsep + env["PATH"],
         })
@@ -329,13 +296,17 @@ def run_collection(root, command):
     run_status = "failed" if result.returncode not in (0, 2) else (
         "incomplete" if incomplete else "collected"
     )
+    artifact_sources = {
+        event["artifact_path"]: index for index, event in enumerate(events)
+        if "artifact_path" in event
+    }
     artifacts = []
     for path in sorted(after):
         if before.get(path) == after[path]:
             continue
         parts = Path(path).parts
         namespace = None if parts[0] in ("_cluster", "worknodes") else parts[0]
-        source_index = artifact_source(path, events)
+        source_index = artifact_sources.get(path)
         artifact_start = events[source_index]["collection_start"] if source_index is not None else start
         artifact_end = events[source_index]["collection_end"] if source_index is not None else end
         artifact_expires = datetime.fromisoformat(artifact_end.replace("Z", "+00:00")) + timedelta(hours=24)
@@ -356,7 +327,7 @@ def run_collection(root, command):
                 "expires_at": artifact_expires.isoformat(timespec="microseconds").replace("+00:00", "Z"),
             },
             "collection_status": (events[source_index]["status"] if source_index is not None
-                                  else "collected" if not incomplete else "incomplete"),
+                                  else "unknown"),
         })
     run_id = uuid.uuid4().hex
     manifest = {

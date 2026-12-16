@@ -2,11 +2,14 @@
 """Collect evidence for cryptographic migration without inferring readiness."""
 
 import argparse
+from contextlib import ExitStack
 import datetime
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -361,16 +364,38 @@ def workload_associations(namespace, routes, pods, certificates):
         certificate["workload_associations"] = associations
 
 
+def configured_tls_ca():
+    ca_file = os.environ.get("HARVESTER_TLS_CA_FILE")
+    if ca_file and not Path(ca_file).is_file():
+        raise ValueError("configured TLS CA bundle is not a file")
+    return ca_file
+
+
 def probe_tls(host, port=443):
     if not isinstance(host, str) or not HOSTNAME.fullmatch(host):
         return {"status": "invalid_host", "protocol": None, "cipher": None, "key_exchange": None,
                 "verification_error": None, "failure_reason": None}
+    command = ["openssl", "s_client", "-connect", f"{host}:{port}", "-servername", host,
+               "-verify_hostname", host, "-verify_return_error", "-brief"]
+    ca_file = configured_tls_ca()
     try:
-        result = subprocess.run(
-            ["openssl", "s_client", "-connect", f"{host}:{port}", "-servername", host,
-             "-verify_hostname", host, "-verify_return_error", "-brief"],
-            input="", capture_output=True, text=True, timeout=10,
-        )
+        with ExitStack() as stack:
+            if ca_file:
+                default_paths = ssl.get_default_verify_paths()
+                bundle = stack.enter_context(tempfile.NamedTemporaryFile(mode="w+b"))
+                for source_path in (default_paths.cafile, ca_file):
+                    if source_path:
+                        with open(source_path, "rb") as source:
+                            shutil.copyfileobj(source, bundle)
+                        bundle.write(b"\n")
+                bundle.flush()
+                command.extend(["-CAfile", bundle.name])
+                if default_paths.capath:
+                    command.extend(["-CApath", default_paths.capath])
+            result = subprocess.run(
+                command,
+                input="", capture_output=True, text=True, timeout=10,
+            )
     except subprocess.TimeoutExpired:
         return {"status": "timeout", "protocol": None, "cipher": None, "key_exchange": None,
                 "verification_error": None, "failure_reason": "TLS probe timed out"}
@@ -386,6 +411,10 @@ def probe_tls(host, port=443):
         (value for name, value in fields.items() if name.startswith("Negotiated TLS")), None,
     )
     verification_error = fields.get("Verification error")
+    if not verification_error:
+        match = re.search(r"^verify error:num=\d+:([^\r\n]+)", output, re.MULTILINE)
+        if match:
+            verification_error = match.group(1).strip()
     failure_reason = verification_error
     if result.returncode and not failure_reason:
         failure_reason = next(
@@ -530,6 +559,8 @@ def main():
     if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", args.namespace):
         parser.error("invalid namespace")
     try:
+        if args.probe_routes:
+            configured_tls_ca()
         declarations = load_declarations(args.hndl_file)
         evidence = load_evidence(args.evidence_file, args.namespace)
         certificates = certificate_evidence(args.certificates_run, args.namespace)

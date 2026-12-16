@@ -130,7 +130,8 @@ fi
 for node in "${WORKER_NODES[@]}"; do
   [[ -n "$node" ]] || continue
   echo "[INFO] Collecting worker node: $node"
-  oc get node "$node" -o yaml > "$WORKNODES_DIR/$node.yaml"
+  HARVESTER_ARTIFACT_PATH="$WORKNODES_DIR/$node.yaml" \
+    oc get node "$node" -o yaml > "$WORKNODES_DIR/$node.yaml"
 done
 
 echo "[INFO] Worker node collection completed in: $WORKNODES_DIR"

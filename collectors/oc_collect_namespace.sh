@@ -459,7 +459,8 @@ collect_resource_kind_items() {
     out_file="$item_dir/${safe_item}.yaml"
 
     mkdir -p "$item_dir"
-    oc get "$item" -n "$namespace" -o yaml >"$out_file" 2>/dev/null || true
+    HARVESTER_ARTIFACT_PATH="$out_file" \
+      oc get "$item" -n "$namespace" -o yaml >"$out_file" 2>/dev/null || true
 
     show_progress "Processing $resource_kind" "$((index + 1))" "$total_items"
   done
@@ -499,7 +500,8 @@ collect_additional_namespace_resources() {
       local out_file="$resource_dir/${safe_item}.yaml"
 
       mkdir -p "$resource_dir"
-      oc get "$item" -n "$namespace" -o yaml >"$out_file" 2>/dev/null || true
+      HARVESTER_ARTIFACT_PATH="$out_file" \
+        oc get "$item" -n "$namespace" -o yaml >"$out_file" 2>/dev/null || true
     done
 
     show_progress "Collecting namespace resources" "$((index + 1))" "$total_kinds"
@@ -539,7 +541,8 @@ collect_pod_logs_grouped_by_app() {
     pod_log="$pods_logs_dir/${pod}.log"
 
     mkdir -p "$pods_logs_dir"
-    oc logs "$pod" -n "$namespace" --all-containers --tail="$tail_lines" >"$pod_log" 2>&1 || true
+    HARVESTER_ARTIFACT_PATH="$pod_log" \
+      oc logs "$pod" -n "$namespace" --all-containers --tail="$tail_lines" >"$pod_log" 2>&1 || true
 
     show_progress "Collecting pod logs" "$((index + 1))" "$total_pods"
     emit_collection_progress "$(( 75 + (index + 1) * 20 / total_pods ))"

@@ -138,6 +138,8 @@ The main configurable values are exposed through Helm values and command options
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path for CLI tooling |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 | `--tail-lines` | `300` | Maximum log lines collected per pod |
+| `routeTLS.trustedCA.configMapName` | empty | Existing ConfigMap containing a trusted Route CA bundle |
+| `routeTLS.trustedCA.key` | `ca-bundle.crt` | ConfigMap key containing the PEM CA bundle |
 
 Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.example.yaml) and the detailed [configuration reference](#configuration-reference) before deployment. The in-cluster service account uses a token to access the Kubernetes API; review RBAC permissions and grant only the access collection requires.
 
@@ -171,16 +173,21 @@ the current time.
 The window describes the collection process, not the time range covered by
 tail-limited pod logs.
 
-The manifest records sanitized `oc get`, `oc logs` and API discovery outcomes;
-an artifact's `source_event` is an index into `sources` when its individual
-command can be identified, and null for derived artifacts. Empty results,
+The manifest records sanitized `oc get`, `oc logs` and API discovery outcomes.
+The collectors explicitly associate each manifest, node YAML and pod log with
+the command that wrote it, without inferring resource names from filenames.
+Its `source_event` is an index into `sources`; where the individual command
+cannot be established, the reference is null and its collection status is
+`unknown`, independently of the overall run status. Empty results,
 absent named objects, unavailable APIs, authorization failures and other
 failures have distinct statuses. Empty quota and limit-range lists additionally
 have `configuration_status: not_configured`. The scope records unselected
 namespace workloads as `out_of_scope`, missing expected inventories as
 `not_collected`, and whether operator evidence was configured. Authorization
 errors contain no server error details. Run status may be `incomplete` even
-when the legacy collection command exits successfully.
+when the legacy collection command exits successfully. An `oc` client version
+reported as `unknown` is recorded as null with
+`client_version_status: not_available`.
 
 When a resource appears under both `apps/` and `resources/`, the manifest
 selects `apps/` first and records both paths and checksums, including whether
@@ -413,6 +420,17 @@ command. A successful handshake is
 evidence only for that client and connection; an absent hybrid/PQC negotiation
 does not establish lack of support. It does not test all clients, algorithms,
 TLS versions, PKI operations, or application compatibility.
+
+For Routes signed by a trusted private CA, create a ConfigMap in the Harvester
+namespace containing the PEM trust bundle, then set
+`routeTLS.trustedCA.configMapName` and, if necessary, `routeTLS.trustedCA.key`
+in the Helm values. The configured bundle is combined with the system CA file
+and directory for Route probes only;
+standalone collectors can set `HARVESTER_TLS_CA_FILE` to the bundle path.
+An absent configured file fails collection rather than disabling verification.
+Only trust independently verified CAs. Hostname checks and OpenSSL's security
+level remain enabled; an insecure certificate key must be replaced at its
+source, not accepted by the collector.
 
 The versioned JSON (`schema_version: 3`) includes `namespace`, `collected_at`,
 `routes`, `pods`, `certificate_evidence`, `tls_client`, `tls_probe_summary`,
@@ -671,7 +689,7 @@ The anonymizer applies regular expressions for identifiers and contact data, tok
 
 ### OpenShift Deployment
 
-The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets, supported network isolation resources, SCCs, and RBAC resources. Setting `rbac.createClusterRoleBinding=false` disables the bindings and chart-managed roles; provide the necessary permissions separately.
+The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets, supported network isolation resources, SCCs, and RBAC resources. A separate chart-managed cluster role grants `get` and `list` on the additional resource types collected by the namespace collector, across all namespaces. Review this cluster-wide access before deployment. Setting `rbac.createClusterRoleBinding=false` disables the bindings and chart-managed roles; provide the necessary permissions separately.
 
 ### Helm only
 

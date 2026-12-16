@@ -1,4 +1,6 @@
 {{- if .Values.deploy.enabled }}
+{{- $routeTLS := .Values.routeTLS | default dict }}
+{{- $trustedCA := $routeTLS.trustedCA | default dict }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -39,6 +41,10 @@ spec:
               value: {{ .Values.podEnv.KUBECONFIG | quote }}
             - name: TZ
               value: {{ .Values.podEnv.TZ | quote }}
+            {{- if $trustedCA.configMapName }}
+            - name: HARVESTER_TLS_CA_FILE
+              value: /etc/kubeoptix/route-ca/ca-bundle.crt
+            {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.service.api.targetPort }}
@@ -69,17 +75,34 @@ spec:
             timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
             failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
           {{- end }}
-          {{- if .Values.persistence.enabled }}
+          {{- if or .Values.persistence.enabled $trustedCA.configMapName }}
           volumeMounts:
+            {{- if .Values.persistence.enabled }}
             - name: app-data
               mountPath: {{ .Values.persistence.mountPath }}
+            {{- end }}
+            {{- if $trustedCA.configMapName }}
+            - name: route-trusted-ca
+              mountPath: /etc/kubeoptix/route-ca
+              readOnly: true
+            {{- end }}
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- if .Values.persistence.enabled }}
+      {{- if or .Values.persistence.enabled $trustedCA.configMapName }}
       volumes:
+        {{- if .Values.persistence.enabled }}
         - name: app-data
           persistentVolumeClaim:
             claimName: {{ default .Values.persistence.name .Values.persistence.existingClaim }}
+        {{- end }}
+        {{- if $trustedCA.configMapName }}
+        - name: route-trusted-ca
+          configMap:
+            name: {{ $trustedCA.configMapName | quote }}
+            items:
+              - key: {{ $trustedCA.key | default "ca-bundle.crt" | quote }}
+                path: ca-bundle.crt
+        {{- end }}
       {{- end }}
 {{- end }}
