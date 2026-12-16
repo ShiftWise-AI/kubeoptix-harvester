@@ -99,6 +99,7 @@ class NetworkIsolationTests(unittest.TestCase):
         self.assertFalse(incomplete)
         policies = report["policies"][network.NAMESPACED_POLICIES[0]]
         self.assertEqual(policies["items"], [self.policy, self.deny])
+        self.assertEqual(policies["collection_status"], "collected")
         self.assertEqual(cluster["policies"][network.CLUSTER_POLICIES[0]]["items"], [self.admin])
         self.assertNotIn(network.CLUSTER_POLICIES[0], report["policies"])
         self.assertEqual(cluster["namespaces"]["items"][0]["metadata"]["labels"], {"team": "blue"})
@@ -124,11 +125,29 @@ class NetworkIsolationTests(unittest.TestCase):
         self.assertEqual(report["policies"][network.NAMESPACED_POLICIES[0]]["status"],
                          "not_configured")
         self.assertEqual(report["policies"][network.NAMESPACED_POLICIES[0]]["items"], [])
+        self.assertEqual(report["policies"][network.NAMESPACED_POLICIES[0]]["collection_status"],
+                         "empty")
         self.assertEqual(report["policies"][network.NAMESPACED_POLICIES[1]]["status"], "error")
+        self.assertEqual(report["policies"][network.NAMESPACED_POLICIES[1]]["collection_status"],
+                         "not_authorized")
         self.assertIsNone(report["policies"][network.NAMESPACED_POLICIES[1]]["items"])
         self.assertIn("Forbidden", report["policies"][network.NAMESPACED_POLICIES[1]]["error"])
         self.assertEqual(cluster["policies"][network.CLUSTER_POLICIES[1]]["status"],
                          "not_available")
+        self.assertEqual(cluster["policies"][network.CLUSTER_POLICIES[1]]["collection_status"],
+                         "not_available")
+
+    @patch.object(network.subprocess, "run")
+    def test_oc_error_does_not_expose_server_message(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, "", "Forbidden: secret-token")
+        source = network.read_list("pods", "app")
+        self.assertEqual(source["collection_status"], "not_authorized")
+        self.assertNotIn("secret-token", json.dumps(source))
+
+        run.return_value = subprocess.CompletedProcess([], 1, "", "other secret-token")
+        source = network.read_list("pods", "app")
+        self.assertEqual(source["collection_status"], "failed")
+        self.assertNotIn("secret-token", json.dumps(source))
 
     @patch.object(network.subprocess, "run")
     def test_discovery_failure_and_invalid_list_do_not_report_absence(self, run):
@@ -140,6 +159,8 @@ class NetworkIsolationTests(unittest.TestCase):
         self.assertTrue(incomplete)
         self.assertEqual(report["policies"][network.NAMESPACED_POLICIES[0]]["status"], "error")
         self.assertEqual(cluster["policies"][network.CLUSTER_POLICIES[0]]["status"],
+                         "not_collected")
+        self.assertEqual(cluster["policies"][network.CLUSTER_POLICIES[0]]["collection_status"],
                          "not_collected")
         self.assertEqual(cluster["api_discovery"]["status"], "error")
 

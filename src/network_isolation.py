@@ -36,7 +36,9 @@ def now():
 def run_oc(arguments):
     result = subprocess.run(["oc", *arguments], capture_output=True, text=True, check=False)
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or f"oc exited with status {result.returncode}")
+        if re.search(r"\b(forbidden|unauthorized)\b", result.stderr, re.IGNORECASE):
+            raise RuntimeError("Forbidden or Unauthorized")
+        raise RuntimeError(f"oc exited with status {result.returncode}")
     return result.stdout
 
 
@@ -70,9 +72,18 @@ def read_list(resource, namespace=None, transform=None, all_namespaces=False):
         if transform is not None:
             items = [transform(item) for item in items]
     except (RuntimeError, ValueError) as exc:
-        return {"status": "error", "items": None, "error": str(exc), "observed_at": now()}
+        return {
+            "status": "error",
+            "collection_status": (
+                "not_authorized" if str(exc) == "Forbidden or Unauthorized" else "failed"
+            ),
+            "items": None,
+            "error": str(exc),
+            "observed_at": now(),
+        }
     return {
         "status": "collected" if items else "not_configured",
+        "collection_status": "collected" if items else "empty",
         "items": items,
         "observed_at": now(),
     }
@@ -107,9 +118,10 @@ def network_evidence(item):
 
 def optional_resource(resource, discovered, discovery_error, namespace=None, transform=None):
     if discovery_error is not None:
-        return {"status": "not_collected", "items": None, "error": discovery_error}
+        return {"status": "not_collected", "collection_status": "not_collected",
+                "items": None, "error": discovery_error}
     if resource not in discovered:
-        return {"status": "not_available", "items": None}
+        return {"status": "not_available", "collection_status": "not_available", "items": None}
     return read_list(resource, namespace, transform)
 
 

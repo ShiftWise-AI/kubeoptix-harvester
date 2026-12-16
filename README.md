@@ -153,7 +153,7 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
    `oc_collect_all_namespaces.sh`, including active Route probes.
 3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
 
-Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If network, security context or RBAC evidence is incomplete or TLS probes fail, evidence is retained but the collection command returns a nonzero status.
+Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If network, security context or RBAC evidence is incomplete, evidence is retained but the collection command returns a nonzero status. Failed TLS probes are retained as incomplete evidence and reported as warnings without failing the collection.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
@@ -288,6 +288,10 @@ namespaces selected for collection. Collection is not an atomic cluster snapshot
 Each source reports `collected` with its items, `not_configured` with an empty
 array after a successful list, `not_available` when discovery confirms the API
 is absent, or `error`/`not_collected` with null items on read/discovery failure.
+Network, SCC and RBAC list sources also include `collection_status`:
+`collected`, `empty`, `not_available`, `not_collected`, `not_authorized`, or
+`failed`. A successful empty list does not prove that a particular object was
+absent. Their API command errors omit the raw server response.
 An inaccessible source or failed API discovery returns status 2 while retaining
 partial evidence and continuing with other namespaces. This inventory does not
 calculate effective connectivity or account for all possible vendor-specific
@@ -371,7 +375,9 @@ using the local OpenSSL client and trust store. It performs one handshake per Ro
 with a 10-second timeout, validates the server hostname and certificate chain,
 and records the negotiated protocol, cipher and key exchange when available.
 The client version and failure status are recorded. Failed probes produce a
-warning and an `incomplete` probe summary but do not stop the collection. A successful handshake is
+warning and an `incomplete` probe summary but do not make the collection return
+a nonzero exit status. Failures to collect or write the evidence still fail the
+command. A successful handshake is
 evidence only for that client and connection; an absent hybrid/PQC negotiation
 does not establish lack of support. It does not test all clients, algorithms,
 TLS versions, PKI operations, or application compatibility.

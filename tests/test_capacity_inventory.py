@@ -143,10 +143,11 @@ class CapacityInventoryTests(unittest.TestCase):
 
     @patch.object(capacity.subprocess, "run")
     def test_failed_resource_read_does_not_appear_as_missing_quota(self, run):
-        run.return_value = completed({}, returncode=1, stderr="Forbidden")
+        run.return_value = completed({}, returncode=1, stderr="Forbidden: secret-token")
 
-        with self.assertRaisesRegex(RuntimeError, "Could not read resourcequotas.*Forbidden"):
+        with self.assertRaisesRegex(RuntimeError, "Could not read resourcequotas.*Forbidden") as error:
             capacity.collect_inventory("app")
+        self.assertNotIn("secret-token", str(error.exception))
 
 
 if __name__ == "__main__":

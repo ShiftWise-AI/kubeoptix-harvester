@@ -32,7 +32,11 @@ def list_resources(resource, namespace):
         check=False,
     )
     if result.returncode:
-        detail = result.stderr.strip() or f"exit status {result.returncode}"
+        detail = (
+            "Forbidden or Unauthorized"
+            if re.search(r"\b(forbidden|unauthorized)\b", result.stderr, re.IGNORECASE)
+            else f"exit status {result.returncode}"
+        )
         raise RuntimeError(f"Could not read {resource} in namespace {namespace}: {detail}")
 
     try:
