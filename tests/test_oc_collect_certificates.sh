@@ -101,6 +101,7 @@ cp "$ROOT/collectors/oc_collect_certificates.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/collectors/oc_remove_secret_manifests.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/capacity_inventory.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/autoscaling_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/network_isolation.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/security_context.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/rbac_inventory.py" "$FIXTURE_DIR/src/"
@@ -185,9 +186,18 @@ fi
 case "$6" in
   json)
     case "$2" in
+      horizontalpodautoscalers.v2.autoscaling)
+        if [[ "${DENY_AUTOSCALING:-0}" == 1 ]]; then
+          echo "Forbidden: horizontalpodautoscalers" >&2
+          exit 1
+        fi
+        printf '{"items":[]}\n'
+        exit 0
+        ;;
       roles.rbac.authorization.k8s.io|rolebindings.rbac.authorization.k8s.io|serviceaccounts|\
       deployments.apps|statefulsets.apps|daemonsets.apps|replicasets.apps|\
-      replicationcontrollers|jobs.batch|cronjobs.batch)
+      replicationcontrollers|jobs.batch|cronjobs.batch|poddisruptionbudgets.policy|\
+      verticalpodautoscalers.autoscaling.k8s.io|deploymentconfigs.apps.openshift.io)
         printf '{"items":[]}\n'
         exit 0
         ;;
@@ -226,6 +236,9 @@ bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
 grep -q 'WARNING: one or more TLS probes failed' "$FIXTURE_DIR/integrated-errors" \
   || fail "Missing TLS probe warning"
 for namespace in app-a app-b; do
+  autoscaling="$(find "$FIXTURE_DIR/integrated/$namespace/resources/autoscaling" -name snapshot.json)"
+  jq -e 'all(.resources[]; .status == "empty" or .status == "collected")' \
+    "$autoscaling" >/dev/null || fail "Autoscaling inventory is incomplete for $namespace"
   [[ "$(find "$FIXTURE_DIR/integrated/$namespace/resources/certificates" -name '*.txt' | wc -l)" == 7 ]] \
     || fail "Missing certificate metadata for $namespace"
   leaf="$(find "$FIXTURE_DIR/integrated/$namespace/resources/certificates" -path '*/secrets/app-tls/tls.crt-1.txt')"
@@ -279,6 +292,18 @@ for namespace in app-a app-b; do
 done
 grep -q '^\[PROGRESS\] 85$' "$FIXTURE_DIR/integrated.log" \
   || fail "Missing final namespace progress"
+
+if DENY_AUTOSCALING=1 NO_TLS_ROUTES=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces app-autoscaling > "$FIXTURE_DIR/autoscaling.log" 2> "$FIXTURE_DIR/autoscaling-errors"; then
+  fail "Incomplete autoscaling evidence must return a nonzero status"
+else
+  [[ "$?" == 2 ]] || fail "Expected incomplete autoscaling evidence status 2"
+fi
+autoscaling="$(find "$FIXTURE_DIR/integrated/app-autoscaling/resources/autoscaling" -name snapshot.json)"
+jq -e '.resources.hpas | .status == "not_authorized" and .items == null' \
+  "$autoscaling" >/dev/null || fail "Denied autoscaling evidence must be recorded"
+find "$FIXTURE_DIR/integrated/app-autoscaling/resources/quantum-metadata" -name evidence.json | grep -q . \
+  || fail "Collection must continue after incomplete autoscaling evidence"
 
 if DENY_NETWORK=1 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces "app-d app-e" > "$FIXTURE_DIR/network.log" 2> "$FIXTURE_DIR/network-errors"; then

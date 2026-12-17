@@ -154,6 +154,7 @@ def producer(path):
     parts = Path(path).parts
     collectors = {
         "capacity": "src/capacity_inventory.py",
+        "autoscaling": "src/autoscaling_inventory.py",
         "network-isolation": "src/network_isolation.py",
         "security-context": "src/security_context.py",
         "rbac": "src/rbac_inventory.py",
@@ -212,6 +213,7 @@ def collection_scope(command, artifacts):
     for namespace in namespaces if full_run else ():
         for kind, filename in (
             ("capacity", "inventory.json"), ("network-isolation", "inventory.json"),
+            ("autoscaling", "snapshot.json"), ("autoscaling", "history.json"),
             ("security-context", "inventory.json"), ("quantum-metadata", "evidence.json"),
         ):
             prefix = f"{namespace}/resources/{kind}/run-"

@@ -150,12 +150,12 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, capacity inventories, network isolation,
+2. Collects the selected namespaces, capacity and autoscaling inventories, network isolation,
    security context and cluster-wide RBAC evidence, certificate metadata, and TLS migration evidence with
    `oc_collect_all_namespaces.sh`, including active Route probes.
 3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
 
-Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If network, security context or RBAC evidence is incomplete, evidence is retained but the collection command returns a nonzero status. Failed TLS probes are retained as incomplete evidence and reported as warnings without failing the collection.
+Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If autoscaling, network, security context or RBAC evidence is incomplete, evidence is retained but the collection command returns a nonzero status. Failed TLS probes are retained as incomplete evidence and reported as warnings without failing the collection.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
@@ -234,6 +234,32 @@ from persisted Pod specs after admission. The report identifies namespaces
 without a ResourceQuota or LimitRange and records collection timestamps,
 resource versions, creation timestamps, and source resource kinds. A failed
 read is reported as an error rather than as an absent quota.
+
+### Autoscaling and disruption inventory
+
+Each namespace collection writes
+`<output_dir>/<namespace>/resources/autoscaling/run-<id>/snapshot.json` and
+`history.json`. The snapshot retains HPA autoscaling/v2 specs and statuses,
+including all metric types, behavior, conditions and last scale time; PDB specs
+and statuses; and VPA targets, update policies and recommendations. Workload
+replica counts and selectors, Pod labels and owner references provide evidence
+for correlating HPA/VPA targets and PDB selectors with workloads and Pods.
+Only replica-related workload spec fields are included. Custom scale targets
+outside the listed workload kinds must be resolved separately.
+
+The history file contains one HPA status observation per object in that run,
+not a controller event log or a reconstructed scaling timeline. Earlier runs
+remain separate; consumers combine their history files when needed, using
+namespace and UID to distinguish recreated objects. Deleting assessment data
+also deletes this history. Collection is not atomic across resources and cannot
+observe changes between runs.
+
+Every object has a UTC observation time and a freshness deadline 24 hours later.
+Consumers compare the deadline with their current time. Resource-level statuses
+distinguish empty lists, unavailable optional APIs, authorization errors and
+failed reads. A missing VPA API is not an error; authorization or read failures
+produce partial evidence and exit status 2. VPA collection requires `get` and
+`list` access to `verticalpodautoscalers.autoscaling.k8s.io`.
 
 ### SCC and Pod security inventory
 
