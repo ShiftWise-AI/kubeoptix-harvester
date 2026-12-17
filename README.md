@@ -190,6 +190,8 @@ errors contain no server error details. Run status may be `incomplete` even
 when the legacy collection command exits successfully. An `oc` client version
 reported as `unknown` is recorded as null with
 `client_version_status: not_available`.
+Unavailable previous-container logs are recorded as `not_available` and make
+the run incomplete; existing current-container logs remain available.
 
 When a resource appears under both `apps/` and `resources/`, the manifest
 selects `apps/` first and records both paths and checksums, including whether
@@ -686,7 +688,7 @@ curl http://localhost:8000/assessment
 curl -X DELETE http://localhost:8000/assessment
 ```
 
-`GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment` and returns `404` before that directory exists. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
+`GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment`, returns `404` before that directory exists, and returns `409` while collection is running. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
 
 ### Download collected files
 

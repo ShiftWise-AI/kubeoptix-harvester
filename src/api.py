@@ -259,21 +259,29 @@ def create_assessment_archive(root: Path, files: list[Path]) -> Path:
     return archive_path
 
 
-@app.get("/assessment", response_model=dict, tags=["collector"])
+@app.get("/assessment", response_model=dict, tags=["collector"],
+         responses={409: {"model": ErrorResponse}})
 def assessment_tree():
     """Return the assessment directory tree."""
-    root = Path(ASSESSMENT_DIR)
-    if not root.exists():
-        raise HTTPException(
-            status_code=404,
-            detail=f"Assessment directory not found: {ASSESSMENT_DIR}",
-        )
-    if not root.is_dir():
-        raise HTTPException(
-            status_code=400,
-            detail=f"ASSESSMENT_DIR is not a directory: {ASSESSMENT_DIR}",
-        )
-    return build_tree(root)
+    with collection_state_lock:
+        if collection_state["running"]:
+            raise_api_error(
+                409,
+                ASSESSMENT_COLLECTION_RUNNING,
+                "Assessment listing is unavailable while a collection is running",
+            )
+        root = Path(ASSESSMENT_DIR)
+        if not root.exists():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Assessment directory not found: {ASSESSMENT_DIR}",
+            )
+        if not root.is_dir():
+            raise HTTPException(
+                status_code=400,
+                detail=f"ASSESSMENT_DIR is not a directory: {ASSESSMENT_DIR}",
+            )
+        return build_tree(root)
 
 
 @app.get(
