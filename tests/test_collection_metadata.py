@@ -1,0 +1,256 @@
+import hashlib
+import importlib.util
+import json
+import os
+from datetime import datetime, timedelta
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("collection_metadata", ROOT / "src/collection_metadata.py")
+metadata = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(metadata)
+
+
+class CollectionMetadataTests(unittest.TestCase):
+    def test_collection_manifest_tracks_current_files_sources_and_conflicts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "output"
+            output.mkdir()
+            (output / "old.json").write_text("old")
+            oc = root / "oc"
+            oc.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "args = sys.argv[1:]\n"
+                "if args[:3] == ['get', 'namespace', 'kube-system']:\n"
+                " print('cluster-123')\n"
+                "elif args[:2] == ['version', '--client']:\n"
+                " print(json.dumps({'clientVersion': {'gitVersion': 'v4.16'}}))\n"
+                "elif args[:2] == ['get', 'missing/object']:\n"
+                " print('NotFound', file=sys.stderr); sys.exit(1)\n"
+                "elif args[:2] == ['get', 'secrets']:\n"
+                " print('Forbidden: sensitive-token', file=sys.stderr); sys.exit(1)\n"
+                "elif args[:2] == ['get', 'pods']:\n"
+                " print('{\"items\": []}')\n"
+                "else:\n"
+                " print('kind: Deployment')\n"
+            )
+            oc.chmod(0o700)
+            child = root / "child.py"
+            child.write_text(
+                "from pathlib import Path\n"
+                "import os, subprocess, sys\n"
+                "root = Path(sys.argv[1])\n"
+                "for rel, content in [('app/apps/demo/deployments/web.yaml', 'app'), "
+                "('app/resources/deployments.apps/web.yaml', 'resource'), "
+                "('app/resources/packagemanifests.packages.operators.coreos.com/pkg.yaml', 'package'), "
+                "('app/resources/rolebindings.rbac.authorization.k8s.io/system_foo.yaml', 'binding'), "
+                "('app/resources/capacity/run-x/inventory.json', '{}')]:\n"
+                " p = root / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(content)\n"
+                "for args, rel in ["
+                "(['get', 'deployment.apps/web', '-n', 'app', '-o', 'yaml'], 'app/resources/deployments.apps/web.yaml'), "
+                "(['get', 'deployment.apps/web', '-n', 'app', '-o', 'yaml'], 'app/apps/demo/deployments/web.yaml'), "
+                "(['get', 'packagemanifest.packages.operators.coreos.com/pkg', '-n', 'app', '-o', 'yaml'], 'app/resources/packagemanifests.packages.operators.coreos.com/pkg.yaml'), "
+                "(['get', 'rolebinding.rbac.authorization.k8s.io/system:foo', '-n', 'app', '-o', 'yaml'], 'app/resources/rolebindings.rbac.authorization.k8s.io/system_foo.yaml'), "
+                "(['get', 'pods', '-n', 'app', '-o', 'json'], None), "
+                "(['get', 'missing/object', '-n', 'app'], None), "
+                "(['get', 'secrets', '-n', 'app'], None)]:\n"
+                " env = os.environ.copy()\n"
+                " if rel: env['HARVESTER_ARTIFACT_PATH'] = str(root / rel)\n"
+                " r = subprocess.run(['oc', *args], capture_output=True, text=True, env=env)\n"
+                " if args[1] == 'secrets':\n"
+                "  assert 'sensitive-token' not in r.stderr\n"
+            )
+            with patch.dict(os.environ, {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}):
+                result = metadata.run_collection(output, [sys.executable, str(child), str(output)])
+            self.assertEqual(result, 0)
+            manifest_path = next((output / "_collection-metadata").glob("run-*/manifest.json"))
+            raw = manifest_path.read_text()
+            manifest = json.loads(raw)
+            self.assertNotIn("sensitive-token", raw)
+            self.assertEqual(manifest["cluster_id"], "cluster-123")
+            self.assertEqual(manifest["client_version"], "v4.16")
+            self.assertEqual([event["status"] for event in manifest["sources"]],
+                             ["collected", "collected", "collected", "collected",
+                              "empty", "absent", "not_authorized"])
+            artifacts = {item["path"]: item for item in manifest["artifacts"]}
+            self.assertNotIn("old.json", artifacts)
+            app_path = "app/apps/demo/deployments/web.yaml"
+            self.assertEqual(artifacts[app_path]["sha256"], hashlib.sha256(b"app").hexdigest())
+            self.assertEqual(artifacts[app_path]["source_event"], 1)
+            self.assertEqual(artifacts["app/resources/deployments.apps/web.yaml"]["source_event"], 0)
+            self.assertEqual(
+                artifacts["app/resources/packagemanifests.packages.operators.coreos.com/pkg.yaml"]["source_event"], 2
+            )
+            self.assertEqual(
+                artifacts["app/resources/rolebindings.rbac.authorization.k8s.io/system_foo.yaml"]["source_event"], 3
+            )
+            self.assertEqual(manifest["sources"][3]["resource"],
+                             "rolebinding.rbac.authorization.k8s.io/system:foo")
+            self.assertEqual(artifacts["app/resources/capacity/run-x/inventory.json"]["collection_status"],
+                             "unknown")
+            conflict = manifest["deduplication"]["objects"][0]
+            self.assertEqual(conflict["selected"], app_path)
+            self.assertTrue(conflict["conflict"])
+            self.assertEqual(len(conflict["origins"]), 2)
+            for freshness in (manifest["freshness"], artifacts[app_path]["freshness"]):
+                self.assertEqual(
+                    datetime.fromisoformat(freshness["expires_at"].replace("Z", "+00:00"))
+                    - datetime.fromisoformat(freshness["observed_at"].replace("Z", "+00:00")),
+                    timedelta(hours=24),
+                )
+            self.assertEqual(artifacts[app_path]["collected_at"],
+                             manifest["sources"][1]["collection_end"])
+            self.assertEqual(manifest["scope"]["other_namespaces_workloads"], "not_collected")
+            self.assertEqual(manifest["scope"]["operator_evidence"], "not_configured")
+            scope = metadata.collection_scope(["run-ocp.sh", "--namespaces", "app"], [])
+            self.assertEqual(scope["other_namespaces_workloads"], "out_of_scope")
+            self.assertTrue(any(item["status"] == "not_collected"
+                                for item in scope["expected_artifacts"]))
+
+    def test_failed_collection_still_writes_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            oc = root / "oc"
+            oc.write_text("#!/bin/sh\nexit 1\n")
+            oc.chmod(0o700)
+            with patch.dict(os.environ, {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}):
+                status = metadata.run_collection(root / "output", [sys.executable, "-c", "exit(2)"])
+            manifest = json.loads(next((root / "output").glob("_collection-metadata/run-*/manifest.json")).read_text())
+            self.assertEqual(status, 2)
+            self.assertEqual(manifest["collection_status"], "incomplete")
+            self.assertIsNone(manifest["cluster_id"])
+            self.assertEqual(manifest["cluster_id_status"], "failed")
+
+    def test_unknown_client_version_is_not_reported_as_collected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            oc = root / "oc"
+            oc.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = version ]; then\n"
+                "  echo '{\"clientVersion\":{\"gitVersion\":\"unknown\"}}'\n"
+                "else\n"
+                "  echo cluster-123\n"
+                "fi\n"
+            )
+            oc.chmod(0o700)
+            with patch.dict(os.environ, {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}):
+                status = metadata.run_collection(root / "output", [sys.executable, "-c", "pass"])
+            manifest = json.loads(next((root / "output").glob("_collection-metadata/run-*/manifest.json")).read_text())
+            self.assertEqual(status, 0)
+            self.assertIsNone(manifest["client_version"])
+            self.assertEqual(manifest["client_version_status"], "not_available")
+
+    def test_worker_collector_links_the_written_file_to_its_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            oc = root / "oc"
+            oc.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "args = sys.argv[1:]\n"
+                "if args == ['whoami']:\n"
+                " print('test-user')\n"
+                "elif args[:2] == ['version', '--client']:\n"
+                " print(json.dumps({'clientVersion': {'gitVersion': 'v4.16'}}))\n"
+                "elif args[:3] == ['get', 'namespace', 'kube-system']:\n"
+                " print('cluster-123')\n"
+                "elif args[:2] == ['get', 'nodes']:\n"
+                " print('worker-1')\n"
+                "elif args[:3] == ['get', 'node', 'worker-1']:\n"
+                " print('apiVersion: v1\\nkind: Node')\n"
+                "else:\n"
+                " sys.exit(1)\n"
+            )
+            oc.chmod(0o700)
+            output = root / "output"
+            result = subprocess.run(
+                ["bash", str(ROOT / "collectors/oc_collect_worknodes.sh"), "-o", str(output)],
+                env={**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = json.loads(next(output.glob("_collection-metadata/run-*/manifest.json")).read_text())
+            artifact = next(item for item in manifest["artifacts"] if item["path"] == "worknodes/worker-1.yaml")
+            source = manifest["sources"][artifact["source_event"]]
+            self.assertEqual(source["artifact_path"], artifact["path"])
+            self.assertEqual(source["resource"], "node")
+            self.assertEqual(source["name"], "worker-1")
+            self.assertEqual(artifact["collection_status"], "collected")
+
+    def test_namespace_collectors_link_each_written_artifact_to_its_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            oc = root / "oc"
+            oc.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "a = sys.argv[1:]\n"
+                "if a[:2] == ['version', '--client']:\n"
+                " print(json.dumps({'clientVersion': {'gitVersion': 'v4.16'}}))\n"
+                "elif a[:3] == ['get', 'namespace', 'kube-system']:\n"
+                " print('cluster-123')\n"
+                "elif a[:2] == ['get', 'pods']:\n"
+                " print('pod-a')\n"
+                "elif a[0] == 'logs':\n"
+                " print('log line')\n"
+                "elif a[0] == 'get' and a[-1] == 'name':\n"
+                " print('packagemanifest.packages.operators.coreos.com/pkg' "
+                "if a[1].startswith('packagemanifests') else 'deployment.apps/web')\n"
+                "elif a[0] == 'get' and a[-1].startswith('jsonpath='):\n"
+                " print('demo')\n"
+                "elif a[0] == 'get' and a[-1] == 'yaml':\n"
+                " print('apiVersion: v1\\nkind: Test')\n"
+                "else:\n"
+                " sys.exit(1)\n"
+            )
+            oc.chmod(0o700)
+            source = (ROOT / "collectors/oc_collect_namespace.sh").read_text()
+            self.assertTrue(source.rstrip().endswith('main "$@"'))
+            harness = root / "collector.sh"
+            harness.write_text(
+                source.rsplit('main "$@"', 1)[0]
+                + '\noutput="$1"\n'
+                + 'get_additional_resource_kinds() { printf "%s\\n" '
+                + '"packagemanifests.packages.operators.coreos.com" "deployments.apps"; }\n'
+                + 'mkdir -p "$output/app"\n'
+                + 'collect_additional_namespace_resources app "$output/app"\n'
+                + 'collect_resource_kind_items app "$output/app" deployment\n'
+                + 'collect_pod_logs_grouped_by_app app "$output/app" 10\n'
+            )
+            output = root / "output"
+            with patch.dict(os.environ, {
+                "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                "COLLECTION_PROGRESS_START": "0", "COLLECTION_PROGRESS_END": "100",
+            }):
+                result = metadata.run_collection(output, ["bash", str(harness), str(output)])
+            self.assertEqual(result, 0)
+            manifest = json.loads(next(output.glob("_collection-metadata/run-*/manifest.json")).read_text())
+            expected = {
+                "app/resources/packagemanifests.packages.operators.coreos.com/pkg.yaml",
+                "app/resources/deployments.apps/web.yaml",
+                "app/apps/demo/deployments/web.yaml",
+                "app/apps/demo/pod-logs/pod-a.log",
+            }
+            artifacts = {item["path"]: item for item in manifest["artifacts"]}
+            self.assertEqual(set(artifacts), expected)
+            for path, artifact in artifacts.items():
+                source_event = manifest["sources"][artifact["source_event"]]
+                self.assertEqual(source_event["artifact_path"], path)
+                self.assertEqual(artifact["collection_status"], "collected")
+            self.assertNotEqual(
+                artifacts["app/apps/demo/deployments/web.yaml"]["source_event"],
+                artifacts["app/resources/deployments.apps/web.yaml"]["source_event"],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

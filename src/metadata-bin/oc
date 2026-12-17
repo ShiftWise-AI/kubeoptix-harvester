@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+export HARVESTER_OC_PROXY=1
+exec python3 "$(dirname -- "$0")/../collection_metadata.py" "$@"

@@ -1,0 +1,48 @@
+{{- if and .Values.deploy.enabled .Values.rbac.createClusterRoleBinding }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kubeoptix-harvester.fullname" . }}-additional-resources-reader
+  labels:
+    {{- include "kubeoptix-harvester.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["monitoring.openshift.io"]
+    resources: ["alertingrules", "alertrelabelconfigs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["monitoring.coreos.com"]
+    resources: ["alertmanagerconfigs", "alertmanagers", "podmonitors", "probes", "prometheuses", "prometheusrules", "servicemonitors", "thanosrulers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["network.operator.openshift.io"]
+    resources: ["operatorpkis"]
+    verbs: ["get", "list"]
+  - apiGroups: ["whereabouts.cni.cncf.io"]
+    resources: ["overlappingrangeipreservations", "ippools", "nodeslicepools"]
+    verbs: ["get", "list"]
+  - apiGroups: ["controlplane.operator.openshift.io"]
+    resources: ["podnetworkconnectivitychecks"]
+    verbs: ["get", "list"]
+  - apiGroups: ["ingress.operator.openshift.io"]
+    resources: ["dnsrecords"]
+    verbs: ["get", "list"]
+  - apiGroups: ["helm.openshift.io"]
+    resources: ["projecthelmchartrepositories"]
+    verbs: ["get", "list"]
+  - apiGroups: ["operator.openshift.io"]
+    resources: ["ingresscontrollers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["ipam.cluster.x-k8s.io"]
+    resources: ["ipaddressclaims", "ipaddresses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["k8s.cni.cncf.io"]
+    resources: ["ipamclaims"]
+    verbs: ["get", "list"]
+  - apiGroups: ["infrastructure.cluster.x-k8s.io"]
+    resources: ["metal3remediations", "metal3remediationtemplates"]
+    verbs: ["get", "list"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["csistoragecapacities"]
+    verbs: ["get", "list"]
+  - apiGroups: ["operators.coreos.com"]
+    resources: ["operatorconditions"]
+    verbs: ["get", "list"]
+{{- end }}

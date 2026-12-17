@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+if [[ "${HARVESTER_METADATA_ACTIVE:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  exec python3 "$SCRIPT_DIR/../src/collection_metadata.py" --entrypoint worknodes -- bash "$0" "$@"
+fi
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -125,7 +130,8 @@ fi
 for node in "${WORKER_NODES[@]}"; do
   [[ -n "$node" ]] || continue
   echo "[INFO] Collecting worker node: $node"
-  oc get node "$node" -o yaml > "$WORKNODES_DIR/$node.yaml"
+  HARVESTER_ARTIFACT_PATH="$WORKNODES_DIR/$node.yaml" \
+    oc get node "$node" -o yaml > "$WORKNODES_DIR/$node.yaml"
 done
 
 echo "[INFO] Worker node collection completed in: $WORKNODES_DIR"

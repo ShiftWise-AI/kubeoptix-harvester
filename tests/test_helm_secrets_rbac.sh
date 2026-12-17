@@ -16,10 +16,55 @@ bindings="$(helm template test "$CHART" -f "$VALUES" \
   --set serviceAccount.name=custom-account --set namespace.name=custom-namespace \
   --show-only templates/clusterrolebinding.yaml)"
 [[ "$(grep -Fxc '  name: test-kubeoptix-harvester-secrets-reader' <<<"$bindings")" -eq 2 ]]
-[[ "$(grep -Fxc '    name: custom-account' <<<"$bindings")" -eq 4 ]]
-[[ "$(grep -Fxc '    namespace: custom-namespace' <<<"$bindings")" -eq 4 ]]
+[[ "$(grep -Fxc '    name: custom-account' <<<"$bindings")" -eq 5 ]]
+[[ "$(grep -Fxc '    namespace: custom-namespace' <<<"$bindings")" -eq 5 ]]
 [[ "$(grep -Fxc '  name: test-kubeoptix-harvester-network-isolation-reader' <<<"$bindings")" -eq 2 ]]
 [[ "$(grep -Fxc '  name: test-kubeoptix-harvester-security-context-reader' <<<"$bindings")" -eq 2 ]]
+[[ "$(grep -Fxc '  name: test-kubeoptix-harvester-additional-resources-reader' <<<"$bindings")" -eq 2 ]]
+
+additional_role="$(helm template test "$CHART" -f "$VALUES" --show-only templates/clusterrole-additional-resources.yaml)"
+printf '%s\n' "$additional_role" | python3 -c '
+import json, sys
+expected = {
+    "monitoring.openshift.io": {"alertingrules", "alertrelabelconfigs"},
+    "monitoring.coreos.com": {"alertmanagerconfigs", "alertmanagers", "podmonitors", "probes", "prometheuses", "prometheusrules", "servicemonitors", "thanosrulers"},
+    "network.operator.openshift.io": {"operatorpkis"},
+    "whereabouts.cni.cncf.io": {"overlappingrangeipreservations", "ippools", "nodeslicepools"},
+    "controlplane.operator.openshift.io": {"podnetworkconnectivitychecks"},
+    "ingress.operator.openshift.io": {"dnsrecords"},
+    "helm.openshift.io": {"projecthelmchartrepositories"},
+    "operator.openshift.io": {"ingresscontrollers"},
+    "ipam.cluster.x-k8s.io": {"ipaddressclaims", "ipaddresses"},
+    "k8s.cni.cncf.io": {"ipamclaims"},
+    "infrastructure.cluster.x-k8s.io": {"metal3remediations", "metal3remediationtemplates"},
+    "storage.k8s.io": {"csistoragecapacities"},
+    "operators.coreos.com": {"operatorconditions"},
+}
+actual = {}
+for line in sys.stdin:
+    stripped = line.strip()
+    if stripped.startswith("- apiGroups: "):
+        group = json.loads(stripped.split(": ", 1)[1])[0]
+    elif stripped.startswith("resources: "):
+        actual[group] = set(json.loads(stripped.split(": ", 1)[1]))
+    elif stripped.startswith("verbs: "):
+        assert json.loads(stripped.split(": ", 1)[1]) == ["get", "list"]
+assert actual == expected
+'
+
+statefulset="$(helm template test "$CHART" -f "$VALUES" --show-only templates/statefulset.yaml)"
+if grep -Fq 'HARVESTER_TLS_CA_FILE' <<<"$statefulset"; then
+  echo "TLS CA mount unexpectedly enabled by default" >&2
+  exit 1
+fi
+statefulset="$(helm template test "$CHART" -f "$VALUES" --show-only templates/statefulset.yaml \
+  --set persistence.enabled=false --set routeTLS.trustedCA.configMapName=trusted-ca \
+  --set routeTLS.trustedCA.key=roots.pem)"
+grep -Fq 'name: HARVESTER_TLS_CA_FILE' <<<"$statefulset"
+grep -Fq 'name: route-trusted-ca' <<<"$statefulset"
+grep -Fq 'name: "trusted-ca"' <<<"$statefulset"
+grep -Fq 'key: "roots.pem"' <<<"$statefulset"
+grep -Fq 'readOnly: true' <<<"$statefulset"
 
 network_role="$(helm template test "$CHART" -f "$VALUES" --show-only templates/clusterrole-network-isolation.yaml)"
 grep -Fq 'resources: ["adminnetworkpolicies", "baselineadminnetworkpolicies"]' <<<"$network_role"
@@ -44,6 +89,10 @@ for setting in rbac.createClusterRoleBinding=false deploy.enabled=false; do
   fi
   if grep -Fq 'test-kubeoptix-harvester-security-context-reader' <<<"$output"; then
     echo "Security context RBAC unexpectedly rendered with $setting" >&2
+    exit 1
+  fi
+  if grep -Fq 'test-kubeoptix-harvester-additional-resources-reader' <<<"$output"; then
+    echo "Additional resources RBAC unexpectedly rendered with $setting" >&2
     exit 1
   fi
 done

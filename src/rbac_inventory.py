@@ -170,4 +170,9 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if __package__:
+        from .collection_metadata import standalone
+    else:
+        from collection_metadata import standalone
+    status = standalone()
+    raise SystemExit(main() if status is None else status)

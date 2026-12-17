@@ -111,6 +111,26 @@ class QuantumMetadataTests(unittest.TestCase):
         self.assertEqual(observation["failure_reason"], "connect: Connection refused")
 
     @patch.object(metadata.subprocess, "run")
+    def test_tls_verification_error_reports_the_actual_cause(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            [], 1, "", "verify error:num=66:EE certificate key too weak\n"
+            "error:0A000086:SSL routines:certificate verify failed\n",
+        )
+        observation = metadata.probe_tls("web.example.test")
+        self.assertEqual(observation["verification_error"], "EE certificate key too weak")
+        self.assertEqual(observation["failure_reason"], "EE certificate key too weak")
+
+    def test_configured_tls_ca_must_exist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"HARVESTER_TLS_CA_FILE": str(Path(directory) / "missing")}):
+                with self.assertRaisesRegex(ValueError, "TLS CA bundle"):
+                    metadata.probe_tls("web.example.test")
+                with patch.object(sys, "argv", ["quantum_metadata.py", "-n", "app"]), \
+                        patch.object(metadata, "collect") as collect, redirect_stderr(io.StringIO()):
+                    self.assertEqual(metadata.main(), 1)
+                    collect.assert_not_called()
+
+    @patch.object(metadata.subprocess, "run")
     def test_timeout_is_incomplete_evidence(self, run):
         run.side_effect = subprocess.TimeoutExpired("openssl", 10)
         observation = metadata.probe_tls("web.example.test")
@@ -143,7 +163,7 @@ class QuantumMetadataTests(unittest.TestCase):
                 server = threading.Thread(target=serve)
                 server.start()
                 try:
-                    with patch.dict(os.environ, {"SSL_CERT_FILE": str(certificate)}):
+                    with patch.dict(os.environ, {"HARVESTER_TLS_CA_FILE": str(certificate)}):
                         observation = metadata.probe_tls("localhost", listener.getsockname()[1])
                 finally:
                     server.join(timeout=12)
@@ -152,6 +172,60 @@ class QuantumMetadataTests(unittest.TestCase):
                 self.assertIn(observation["protocol"], ("TLSv1.2", "TLSv1.3"))
                 self.assertTrue(observation["cipher"])
                 self.assertTrue(observation["key_exchange"])
+
+    def test_configured_ca_preserves_default_trust_store(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("server", "other"):
+                subprocess.run(
+                    ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                     "-subj", f"/CN={name}", "-addext", "subjectAltName=DNS:localhost",
+                     "-keyout", str(root / f"{name}.key"), "-out", str(root / f"{name}.pem")],
+                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(root / "server.pem", root / "server.key")
+            ca_dir = root / "trusted-directory"
+            ca_dir.mkdir()
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(3)
+                listener.settimeout(10)
+
+                def serve():
+                    for _ in range(3):
+                        connection, _ = listener.accept()
+                        try:
+                            with connection, context.wrap_socket(connection, server_side=True):
+                                pass
+                        except ssl.SSLError:
+                            pass
+
+                server = threading.Thread(target=serve)
+                server.start()
+                try:
+                    with patch.dict(os.environ, {
+                        "HARVESTER_TLS_CA_FILE": str(root / "other.pem"),
+                        "SSL_CERT_DIR": str(ca_dir),
+                    }):
+                        untrusted = metadata.probe_tls("localhost", listener.getsockname()[1])
+                        certificate_hash = subprocess.check_output(
+                            ["openssl", "x509", "-hash", "-noout", "-in", str(root / "server.pem")],
+                            text=True,
+                        ).strip()
+                        ca_entry = ca_dir / f"{certificate_hash}.0"
+                        ca_entry.symlink_to(root / "server.pem")
+                        trusted_directory = metadata.probe_tls("localhost", listener.getsockname()[1])
+                        ca_entry.unlink()
+                        with patch.dict(os.environ, {"SSL_CERT_FILE": str(root / "server.pem")}):
+                            trusted_file = metadata.probe_tls("localhost", listener.getsockname()[1])
+                finally:
+                    server.join(timeout=12)
+                self.assertFalse(server.is_alive())
+                self.assertEqual(untrusted["status"], "handshake_or_verification_failed")
+                self.assertIsNotNone(untrusted["verification_error"])
+                self.assertEqual(trusted_directory["status"], "verified")
+                self.assertEqual(trusted_file["status"], "verified")
 
     @patch.object(metadata, "oc_items")
     def test_unknown_declaration_or_bad_annotation_fails(self, get):
