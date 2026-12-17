@@ -1,0 +1,27 @@
+{{- if and .Values.deploy.enabled .Values.rbac.createClusterRoleBinding }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kubeoptix-harvester.fullname" . }}-network-isolation-reader
+  labels:
+    {{- include "kubeoptix-harvester.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["policy.networking.k8s.io"]
+    resources: ["adminnetworkpolicies", "baselineadminnetworkpolicies"]
+    verbs: ["list"]
+  - apiGroups: ["k8s.ovn.org"]
+    resources: ["egressfirewalls"]
+    verbs: ["list"]
+  - apiGroups: ["network.openshift.io"]
+    resources: ["egressnetworkpolicies"]
+    verbs: ["list"]
+  - apiGroups: ["crd.projectcalico.org", "projectcalico.org"]
+    resources: ["networkpolicies", "globalnetworkpolicies"]
+    verbs: ["list"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
+    verbs: ["list"]
+  - apiGroups: ["config.openshift.io"]
+    resources: ["networks"]
+    verbs: ["list"]
+{{- end }}

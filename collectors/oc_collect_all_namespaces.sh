@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+if [[ "${HARVESTER_METADATA_ACTIVE:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  exec python3 "$SCRIPT_DIR/../src/collection_metadata.py" --entrypoint fixed -- bash "$0" "$@"
+fi
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -10,7 +15,8 @@ Usage:
 Description:
   Executes the simplified collection for multiple namespaces and organizes the
   output by namespace/application.
-  Collects pod logs, namespace resources, and certificate metadata.
+  Collects pod logs, namespace resources, capacity and autoscaling inventories, and certificate
+  metadata, network isolation, SCC/Pod security, and cluster-wide RBAC evidence.
 EOF
 }
 
@@ -71,6 +77,7 @@ mkdir -p "$OUTPUT_DIR"
 read -ra NAMESPACE_LIST <<< "$NAMESPACES"
 TOTAL_NAMESPACES=${#NAMESPACE_LIST[@]}
 (( TOTAL_NAMESPACES > 0 )) || fail "At least one namespace is required"
+COLLECTION_INCOMPLETE=0
 
 if [[ -n "$EVIDENCE_DIR" ]]; then
   for ns in "${NAMESPACE_LIST[@]}"; do
@@ -90,9 +97,23 @@ for index in "${!NAMESPACE_LIST[@]}"; do
   if [[ -n "$EVIDENCE_DIR" ]]; then
     collect_args+=(--evidence-file "$EVIDENCE_DIR/$ns.json")
   fi
-  COLLECTION_PROGRESS_START="$progress_start" \
+  if COLLECTION_PROGRESS_START="$progress_start" \
     COLLECTION_PROGRESS_END="$progress_end" \
-    bash "$COLLECT_SCRIPT" "${collect_args[@]}"
+    bash "$COLLECT_SCRIPT" "${collect_args[@]}"; then
+    :
+  else
+    status=$?
+    if (( status == 2 )); then
+      COLLECTION_INCOMPLETE=1
+    else
+      exit "$status"
+    fi
+  fi
 done
+
+if (( COLLECTION_INCOMPLETE )); then
+  echo "[ERROR] Collection completed with incomplete autoscaling, network, security context or RBAC evidence" >&2
+  exit 2
+fi
 
 echo "[INFO] Collection completed in: $OUTPUT_DIR"

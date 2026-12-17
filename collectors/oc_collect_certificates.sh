@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+if [[ "${HARVESTER_METADATA_ACTIVE:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  exec python3 "$SCRIPT_DIR/../src/collection_metadata.py" --entrypoint certificates -- bash "$0" "$@"
+fi
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -137,7 +142,7 @@ RUN_DIR="$(mktemp -d "$OUTPUT_DIR/$NAMESPACE/resources/certificates/run-XXXXXXXX
 ERRORS=0
 
 for kind in secrets configmaps routes.route.openshift.io; do
-  if ! payload="$(oc get "$kind" -n "$NAMESPACE" -o json)"; then
+  if ! payload="$(oc get "$kind" -n "$NAMESPACE" -o json 2>/dev/null)"; then
     printf 'ERROR: Could not read %s in namespace %s\n' "$kind" "$NAMESPACE" >&2
     ERRORS=1
     continue

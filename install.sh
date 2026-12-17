@@ -34,6 +34,9 @@ Environment variables:
   BUILD_FROM_LOCAL  Build from the local workspace instead of Git (default: false)
   POST_INSTALL_CLEANUP  Run post-install cleanup (default: true)
   CLEANUP_DRY_RUN  Dry-run cleanup without deleting resources (default: false)
+
+The script stores progress in the namespace and resumes completed phases when
+rerun with the same release, values, chart, and build source.
 EOF
 }
 
@@ -226,8 +229,40 @@ fi
 
 command -v oc >/dev/null 2>&1 || { echo "[ERROR] oc not found"; exit 1; }
 command -v helm >/dev/null 2>&1 || { echo "[ERROR] helm not found"; exit 1; }
+command -v sha256sum >/dev/null 2>&1 || { echo "[ERROR] sha256sum not found"; exit 1; }
 
 oc whoami >/dev/null
+
+calculate_install_fingerprint() {
+  {
+    printf 'release=%s\nnamespace=%s\nbuild_from_local=%s\n' "$RELEASE" "$NS" "$BUILD_FROM_LOCAL"
+    sha256sum "$VALUES_FILE"
+    find "$CHART_PATH" -type f -print0 | sort -z | xargs -0 -r sha256sum
+    if [[ "$BUILD_FROM_LOCAL" == "true" ]]; then
+      find . -type f \
+        -not -path './.git/*' \
+        -not -path './.venv/*' \
+        -not -path './venv/*' \
+        -not -path './data/*' \
+        -not -path '*/__pycache__/*' \
+        -not -name '*.pyc' \
+        -not -name '*.log' \
+        -print0 | sort -z | xargs -0 -r sha256sum
+    fi
+  } | sha256sum | awk '{print $1}'
+}
+
+save_resume_state() {
+  local phase="$1"
+  oc create configmap "$RESUME_CONFIGMAP" -n "$NS" \
+    --from-literal="fingerprint=$INSTALL_FINGERPRINT" \
+    --from-literal="phase=$phase" \
+    --dry-run=client -o yaml | oc apply -f - >/dev/null
+}
+
+phase_completed() {
+  (( RESUME_PHASE >= $1 ))
+}
 
 echo "[INFO] Release: $RELEASE"
 echo "[INFO] Namespace: $NS"
@@ -246,57 +281,99 @@ else
   oc create namespace "$NS"
 fi
 
-echo "[INFO] Installing/Upgrading build resources..."
-helm upgrade --install "$RELEASE" "$CHART_PATH" \
-  -n "$NS" \
-  -f "$VALUES_FILE" \
-  --set namespace.create=false \
-  --set namespace.name="$NS" \
-  --set deploy.enabled=false
-
-echo "[INFO] Starting a new OpenShift build..."
-BC_NAME="$(oc get buildconfig -n "$NS" -l app.kubernetes.io/instance="$RELEASE" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-if [[ -z "$BC_NAME" ]]; then
-  echo "[ERROR] BuildConfig not found for release '$RELEASE' in namespace '$NS'."
-  echo "[ERROR] Ensure build.enabled=true in the Helm values file."
-  exit 1
+INSTALL_FINGERPRINT="$(calculate_install_fingerprint)"
+RESUME_CONFIGMAP="kubeoptix-install-progress-$(printf '%s/%s' "$NS" "$RELEASE" | sha256sum | cut -c1-12)"
+RESUME_PHASE=0
+RESUME_STATE="$(oc get configmap "$RESUME_CONFIGMAP" -n "$NS" --ignore-not-found \
+  -o jsonpath='{.data.fingerprint}{"\n"}{.data.phase}{"\n"}')"
+mapfile -t resume_values <<<"$RESUME_STATE"
+if [[ "${resume_values[0]:-}" == "$INSTALL_FINGERPRINT" &&
+      "${resume_values[1]:-}" =~ ^[0-5]$ ]]; then
+  RESUME_PHASE="${resume_values[1]}"
+  echo "[INFO] Resuming from phase $RESUME_PHASE."
+elif [[ -n "${resume_values[0]:-}" ]]; then
+  echo "[INFO] Install inputs changed; restarting from the first phase."
 fi
 
-if [[ "$BUILD_FROM_LOCAL" == "true" ]]; then
-  echo "[INFO] Build source: local workspace"
-  oc start-build "$BC_NAME" -n "$NS" --from-dir=. --follow --wait
+if ! phase_completed 1; then
+  echo "[INFO] Installing/Upgrading build resources..."
+  helm upgrade --install "$RELEASE" "$CHART_PATH" \
+    -n "$NS" \
+    -f "$VALUES_FILE" \
+    --set namespace.create=false \
+    --set namespace.name="$NS" \
+    --set deploy.enabled=false
+  save_resume_state 1
+  RESUME_PHASE=1
 else
-  echo "[INFO] Build source: Git configured in Helm values"
-  oc start-build "$BC_NAME" -n "$NS" --follow --wait
+  echo "[INFO] Build resources already installed. Skipping."
 fi
 
-echo "[INFO] Helm status:"
-helm status "$RELEASE" -n "$NS"
+if ! phase_completed 2; then
+  echo "[INFO] Starting a new OpenShift build..."
+  BC_NAME="$(oc get buildconfig -n "$NS" -l app.kubernetes.io/instance="$RELEASE" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  if [[ -z "$BC_NAME" ]]; then
+    echo "[ERROR] BuildConfig not found for release '$RELEASE' in namespace '$NS'."
+    echo "[ERROR] Ensure build.enabled=true in the Helm values file."
+    exit 1
+  fi
 
-echo "[INFO] Installing/Upgrading the workload with the newly built image..."
-helm upgrade --install "$RELEASE" "$CHART_PATH" \
-  -n "$NS" \
-  -f "$VALUES_FILE" \
-  --set namespace.create=false
-
-STATEFULSET_NAME="$(oc get statefulset -n "$NS" -l app.kubernetes.io/instance="$RELEASE" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-if [[ -n "$STATEFULSET_NAME" ]]; then
-  echo "[INFO] Rolling out the StatefulSet with the newly built image..."
-  oc rollout restart "statefulset/$STATEFULSET_NAME" -n "$NS"
-  oc rollout status "statefulset/$STATEFULSET_NAME" -n "$NS" --timeout="$WAIT_TIMEOUT"
+  if [[ "$BUILD_FROM_LOCAL" == "true" ]]; then
+    echo "[INFO] Build source: local workspace"
+    oc start-build "$BC_NAME" -n "$NS" --from-dir=. --follow --wait
+  else
+    echo "[INFO] Build source: Git configured in Helm values"
+    oc start-build "$BC_NAME" -n "$NS" --follow --wait
+  fi
+  save_resume_state 2
+  RESUME_PHASE=2
 else
-  echo "[ERROR] No StatefulSet found for release '$RELEASE' in namespace '$NS'."
-  echo "[ERROR] Ensure deploy.enabled=true in the Helm values file."
-  exit 1
+  echo "[INFO] Build already completed. Skipping."
 fi
 
-echo "[INFO] Current resources:"
-oc get all -n "$NS"
+if ! phase_completed 3; then
+  echo "[INFO] Helm status:"
+  helm status "$RELEASE" -n "$NS"
 
-if [[ "$POST_INSTALL_CLEANUP" == "true" ]]; then
-  post_install_cleanup
+  echo "[INFO] Installing/Upgrading the workload with the newly built image..."
+  helm upgrade --install "$RELEASE" "$CHART_PATH" \
+    -n "$NS" \
+    -f "$VALUES_FILE" \
+    --set namespace.create=false
+  save_resume_state 3
+  RESUME_PHASE=3
 else
-  echo "[INFO] Post-install cleanup skipped (--skip-cleanup)."
+  echo "[INFO] Workload already installed. Skipping."
 fi
 
+if ! phase_completed 4; then
+  STATEFULSET_NAME="$(oc get statefulset -n "$NS" -l app.kubernetes.io/instance="$RELEASE" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  if [[ -n "$STATEFULSET_NAME" ]]; then
+    echo "[INFO] Rolling out the StatefulSet with the newly built image..."
+    oc rollout restart "statefulset/$STATEFULSET_NAME" -n "$NS"
+    oc rollout status "statefulset/$STATEFULSET_NAME" -n "$NS" --timeout="$WAIT_TIMEOUT"
+  else
+    echo "[ERROR] No StatefulSet found for release '$RELEASE' in namespace '$NS'."
+    echo "[ERROR] Ensure deploy.enabled=true in the Helm values file."
+    exit 1
+  fi
+  save_resume_state 4
+  RESUME_PHASE=4
+else
+  echo "[INFO] StatefulSet rollout already completed. Skipping."
+fi
+
+if ! phase_completed 5; then
+  echo "[INFO] Current resources:"
+  oc get all -n "$NS"
+
+  if [[ "$POST_INSTALL_CLEANUP" == "true" ]]; then
+    post_install_cleanup
+  else
+    echo "[INFO] Post-install cleanup skipped (--skip-cleanup)."
+  fi
+  save_resume_state 5
+fi
+
+oc delete configmap "$RESUME_CONFIGMAP" -n "$NS" --ignore-not-found >/dev/null
 echo "[INFO] Install completed successfully."

@@ -66,6 +66,11 @@ podEnv:
   KUBECONFIG: /tmp/.kube/config
   TZ: "America/Sao_Paulo"
 
+routeTLS:
+  trustedCA:
+    configMapName: ""
+    key: "ca-bundle.crt"
+
 startup:
   loginWithServiceAccount: true
   script: |

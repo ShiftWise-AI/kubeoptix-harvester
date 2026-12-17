@@ -13,4 +13,64 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "kubeoptix-harvester.serviceAccountName" . }}
     namespace: {{ include "kubeoptix-harvester.namespace" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubeoptix-harvester.fullname" . }}-additional-resources-reader
+  labels:
+    {{- include "kubeoptix-harvester.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kubeoptix-harvester.fullname" . }}-additional-resources-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kubeoptix-harvester.serviceAccountName" . }}
+    namespace: {{ include "kubeoptix-harvester.namespace" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubeoptix-harvester.fullname" . }}-network-isolation-reader
+  labels:
+    {{- include "kubeoptix-harvester.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kubeoptix-harvester.fullname" . }}-network-isolation-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kubeoptix-harvester.serviceAccountName" . }}
+    namespace: {{ include "kubeoptix-harvester.namespace" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubeoptix-harvester.fullname" . }}-secrets-reader
+  labels:
+    {{- include "kubeoptix-harvester.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kubeoptix-harvester.fullname" . }}-secrets-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kubeoptix-harvester.serviceAccountName" . }}
+    namespace: {{ include "kubeoptix-harvester.namespace" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubeoptix-harvester.fullname" . }}-security-context-reader
+  labels:
+    {{- include "kubeoptix-harvester.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kubeoptix-harvester.fullname" . }}-security-context-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kubeoptix-harvester.serviceAccountName" . }}
+    namespace: {{ include "kubeoptix-harvester.namespace" . }}
 {{- end }}

@@ -101,6 +101,17 @@ class CertificateAssessmentTests(unittest.TestCase):
         ))
         self.assertEqual(certificate["quantum_assessment"]["classification"], "QUANTUM_UNKNOWN")
 
+    def test_conflicting_duplicates_retain_both_origins(self):
+        first = assessment.enrich_certificate(self.fields(resource="configmaps/web"))
+        second = assessment.enrich_certificate(self.fields(
+            resource="secrets/web", public_key_details="Public-Key: (1024 bit)",
+        ))
+        result = assessment.deduplicate_certificates([first, second])[0]
+        self.assertEqual(result["certificate_source"], second["certificate_source"])
+        self.assertIn("public_key_details", result["conflicts"][0]["fields"])
+        self.assertEqual(result["conflicts"][0]["sources"],
+                         [first["certificate_source"], second["certificate_source"]])
+
 
 if __name__ == "__main__":
     unittest.main()

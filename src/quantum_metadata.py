@@ -2,11 +2,14 @@
 """Collect evidence for cryptographic migration without inferring readiness."""
 
 import argparse
+from contextlib import ExitStack
 import datetime
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -46,7 +49,12 @@ def oc_items(kind, namespace):
             check=True, capture_output=True, text=True,
         )
     except subprocess.CalledProcessError as exc:
-        raise ValueError(f"could not read {kind}: {exc.stderr.strip()}") from exc
+        detail = (
+            "Forbidden or Unauthorized"
+            if re.search(r"\b(forbidden|unauthorized)\b", exc.stderr or "", re.IGNORECASE)
+            else f"exit status {exc.returncode}"
+        )
+        raise ValueError(f"could not read {kind}: {detail}") from exc
     data = json.loads(result.stdout)
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         raise ValueError(f"invalid {kind} response: items must be a list")
@@ -356,19 +364,41 @@ def workload_associations(namespace, routes, pods, certificates):
         certificate["workload_associations"] = associations
 
 
+def configured_tls_ca():
+    ca_file = os.environ.get("HARVESTER_TLS_CA_FILE")
+    if ca_file and not Path(ca_file).is_file():
+        raise ValueError("configured TLS CA bundle is not a file")
+    return ca_file
+
+
 def probe_tls(host, port=443):
     if not isinstance(host, str) or not HOSTNAME.fullmatch(host):
         return {"status": "invalid_host", "protocol": None, "cipher": None, "key_exchange": None,
-                "verification_error": None}
+                "verification_error": None, "failure_reason": None}
+    command = ["openssl", "s_client", "-connect", f"{host}:{port}", "-servername", host,
+               "-verify_hostname", host, "-verify_return_error", "-brief"]
+    ca_file = configured_tls_ca()
     try:
-        result = subprocess.run(
-            ["openssl", "s_client", "-connect", f"{host}:{port}", "-servername", host,
-             "-verify_hostname", host, "-verify_return_error", "-brief"],
-            input="", capture_output=True, text=True, timeout=10,
-        )
+        with ExitStack() as stack:
+            if ca_file:
+                default_paths = ssl.get_default_verify_paths()
+                bundle = stack.enter_context(tempfile.NamedTemporaryFile(mode="w+b"))
+                for source_path in (default_paths.cafile, ca_file):
+                    if source_path:
+                        with open(source_path, "rb") as source:
+                            shutil.copyfileobj(source, bundle)
+                        bundle.write(b"\n")
+                bundle.flush()
+                command.extend(["-CAfile", bundle.name])
+                if default_paths.capath:
+                    command.extend(["-CApath", default_paths.capath])
+            result = subprocess.run(
+                command,
+                input="", capture_output=True, text=True, timeout=10,
+            )
     except subprocess.TimeoutExpired:
         return {"status": "timeout", "protocol": None, "cipher": None, "key_exchange": None,
-                "verification_error": None}
+                "verification_error": None, "failure_reason": "TLS probe timed out"}
     output = result.stdout + "\n" + result.stderr
     fields = {}
     for line in output.splitlines():
@@ -380,12 +410,28 @@ def probe_tls(host, port=443):
     negotiated_group = next(
         (value for name, value in fields.items() if name.startswith("Negotiated TLS")), None,
     )
+    verification_error = fields.get("Verification error")
+    if not verification_error:
+        match = re.search(r"^verify error:num=\d+:([^\r\n]+)", output, re.MULTILINE)
+        if match:
+            verification_error = match.group(1).strip()
+    failure_reason = verification_error
+    if result.returncode and not failure_reason:
+        failure_reason = next(
+            (
+                line.strip()[:500]
+                for line in reversed(output.splitlines())
+                if re.search(r"connect:|error:|failed|refused|unreachable|timed out", line, re.I)
+            ),
+            None,
+        )
     return {
         "status": "verified" if result.returncode == 0 else "handshake_or_verification_failed",
         "protocol": fields.get("Protocol version"),
         "cipher": fields.get("Ciphersuite"),
         "key_exchange": negotiated_group or fields.get("Server Temp Key") or fields.get("Peer Temp Key"),
-        "verification_error": fields.get("Verification error"),
+        "verification_error": verification_error,
+        "failure_reason": failure_reason,
     }
 
 
@@ -513,6 +559,8 @@ def main():
     if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", args.namespace):
         parser.error("invalid namespace")
     try:
+        if args.probe_routes:
+            configured_tls_ca()
         declarations = load_declarations(args.hndl_file)
         evidence = load_evidence(args.evidence_file, args.namespace)
         certificates = certificate_evidence(args.certificates_run, args.namespace)
@@ -527,7 +575,10 @@ def main():
             destination.write("\n")
         print(f"Evidence written to {output}")
         if probe_failed:
-            print("WARNING: one or more TLS probes failed; evidence is incomplete", file=sys.stderr)
+            print(
+                "WARNING: one or more TLS probes failed; evidence is incomplete",
+                file=sys.stderr,
+            )
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: quantum metadata collection failed: {exc}", file=sys.stderr)
@@ -535,4 +586,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if __package__:
+        from .collection_metadata import standalone
+    else:
+        from collection_metadata import standalone
+    status = standalone()
+    sys.exit(main() if status is None else status)

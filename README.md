@@ -36,6 +36,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Collects worker node manifests from the cluster.
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
+- Records namespace ResourceQuota usage and limits, LimitRange defaults, and effective pod resource values.
 - Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
 - Collects TLS migration evidence and automatically probes Route TLS endpoints.
 - Removes common secret and sensitive data patterns from collected files.
@@ -101,7 +102,7 @@ kubeoptix-harvester/
 - `oc` authenticated to the target OpenShift/Kubernetes cluster.
 - Python 3 and Bash with standard shell utilities.
 - `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata collection.
-- Read permissions for the selected namespaces, including required Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
+- Read permissions for the selected namespaces, including ResourceQuotas, LimitRanges, Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
 - Helm 3 for chart installation; Podman or Docker is optional for building the container image.
 
 ## Quick Start
@@ -137,6 +138,8 @@ The main configurable values are exposed through Helm values and command options
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path for CLI tooling |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 | `--tail-lines` | `300` | Maximum log lines collected per pod |
+| `routeTLS.trustedCA.configMapName` | empty | Existing ConfigMap containing a trusted Route CA bundle |
+| `routeTLS.trustedCA.key` | `ca-bundle.crt` | ConfigMap key containing the PEM CA bundle |
 
 Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.example.yaml) and the detailed [configuration reference](#configuration-reference) before deployment. The in-cluster service account uses a token to access the Kubernetes API; review RBAC permissions and grant only the access collection requires.
 
@@ -147,13 +150,51 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, certificate metadata, and TLS migration
-   evidence with `oc_collect_all_namespaces.sh`, including active Route probes.
-3. Scans YAML files for `kind: Secret` and reports them with the cleanup script in dry-run mode.
+2. Collects the selected namespaces, capacity and autoscaling inventories, network isolation,
+   security context and cluster-wide RBAC evidence, certificate metadata, and TLS migration evidence with
+   `oc_collect_all_namespaces.sh`, including active Route probes.
+3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
 
-The cleanup step does not delete files in the normal collection flow. To delete matching Secret manifests, run `oc_remove_secret_manifests.sh` without `--dry-run` after reviewing the output.
+Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If autoscaling, network, security context or RBAC evidence is incomplete, evidence is retained but the collection command returns a nonzero status. Failed TLS probes are retained as incomplete evidence and reported as warnings without failing the collection.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
+
+### Collection metadata
+
+`run-ocp.sh` writes `_collection-metadata/run-<id>/manifest.json` after
+sanitization, including for unsuccessful runs. It indexes files created or
+changed by that run without modifying their formats. Each entry includes a
+SHA-256 checksum, namespace, cluster identifier, collection window, UTC
+timestamps, client version, freshness deadline and collection status. The
+cluster identifier is the UID of `kube-system`; if it cannot be read, it is
+null and its status explains why. Freshness expires 24 hours after the
+artifact's recorded collection ends; consumers must compare `expires_at` with
+the current time.
+The window describes the collection process, not the time range covered by
+tail-limited pod logs.
+
+The manifest records sanitized `oc get`, `oc logs` and API discovery outcomes.
+The collectors explicitly associate each manifest, node YAML and pod log with
+the command that wrote it, without inferring resource names from filenames.
+Its `source_event` is an index into `sources`; where the individual command
+cannot be established, the reference is null and its collection status is
+`unknown`, independently of the overall run status. Empty results,
+absent named objects, unavailable APIs, authorization failures and other
+failures have distinct statuses. Empty quota and limit-range lists additionally
+have `configuration_status: not_configured`. The scope records unselected
+namespace workloads as `out_of_scope`, missing expected inventories as
+`not_collected`, and whether operator evidence was configured. Authorization
+errors contain no server error details. Run status may be `incomplete` even
+when the legacy collection command exits successfully. An `oc` client version
+reported as `unknown` is recorded as null with
+`client_version_status: not_available`.
+
+When a resource appears under both `apps/` and `resources/`, the manifest
+selects `apps/` first and records both paths and checksums, including whether
+their contents differ. The files are not removed. Only artifacts changed in
+the current run participate. Standalone artifact collectors also create a
+manifest in their output directory. Concurrent collection against the same
+output directory is not supported.
 
 ### Direct Collection
 
@@ -181,6 +222,154 @@ Individual collectors can be used when needed:
 ./collectors/oc_remove_secret_manifests.sh -d ./output --dry-run
 ```
 
+### Namespace capacity inventory
+
+Each namespace collection writes
+`<output_dir>/<namespace>/resources/capacity/run-<unique-id>/inventory.json`.
+The inventory preserves each ResourceQuota's `spec` and `status` separately,
+including resource-specific `hard` and `used` values for CPU, memory, storage,
+and object counts. It records LimitRange specifications, including configured
+`default` and `defaultRequest` values, plus container requests and limits read
+from persisted Pod specs after admission. The report identifies namespaces
+without a ResourceQuota or LimitRange and records collection timestamps,
+resource versions, creation timestamps, and source resource kinds. A failed
+read is reported as an error rather than as an absent quota.
+
+### Autoscaling and disruption inventory
+
+Each namespace collection writes
+`<output_dir>/<namespace>/resources/autoscaling/run-<id>/snapshot.json` and
+`history.json`. The snapshot retains HPA autoscaling/v2 specs and statuses,
+including all metric types, behavior, conditions and last scale time; PDB specs
+and statuses; and VPA targets, update policies and recommendations. Workload
+replica counts and selectors, Pod labels and owner references provide evidence
+for correlating HPA/VPA targets and PDB selectors with workloads and Pods.
+Only replica-related workload spec fields are included. Custom scale targets
+outside the listed workload kinds must be resolved separately.
+
+The history file contains one HPA status observation per object in that run,
+not a controller event log or a reconstructed scaling timeline. Earlier runs
+remain separate; consumers combine their history files when needed, using
+namespace and UID to distinguish recreated objects. Deleting assessment data
+also deletes this history. Collection is not atomic across resources and cannot
+observe changes between runs.
+
+Every object has a UTC observation time and a freshness deadline 24 hours later.
+Consumers compare the deadline with their current time. Resource-level statuses
+distinguish empty lists, unavailable optional APIs, authorization errors and
+failed reads. A missing VPA API is not an error; authorization or read failures
+produce partial evidence and exit status 2. VPA collection requires `get` and
+`list` access to `verticalpodautoscalers.autoscaling.k8s.io`.
+
+### SCC and Pod security inventory
+
+Each selected namespace writes
+`<output_dir>/<namespace>/resources/security-context/run-<id>/inventory.json`,
+referencing `_cluster/security-context/run-<id>/inventory.json` through
+`cluster_inventory`. Both share a run ID. Cluster evidence contains SCC policy
+fields (including users/groups), ClusterRoles restricted to SCC `use` rules,
+and ClusterRoleBindings. Namespace evidence contains the corresponding Roles,
+RoleBindings, and ServiceAccount identities, never ServiceAccount tokens.
+Authorization associations preserve direct SCC and RBAC grant sources, including
+ServiceAccount groups and wildcard roles. They are observed grants, not access
+reviews: missing grants never mean denied, and failed reads mark authorization
+incomplete. No impersonation or SCC `use` permission is granted to the collector.
+
+Controller `declared_template` fields are read from persisted Deployments,
+DeploymentConfigs (when available), StatefulSets, DaemonSets, ReplicaSets,
+ReplicationControllers, Jobs, and CronJobs, not original submitted manifests.
+Pod `admitted_spec` records securityContext at Pod and container level, including
+init/ephemeral containers, UID/GID settings, capabilities, privileged,
+allowPrivilegeEscalation, SELinux, hostNetwork/hostPID/hostIPC, read-only root
+filesystems, and mount readOnly flags. Volume names and types are retained, but
+not Secret projections, inline volume data, environment variables, or arbitrary
+annotations. Mount flags describe configuration, not verified filesystem access.
+
+The effective SCC comes only from each persisted Pod's `openshift.io/scc`
+annotation. Owner UIDs associate Pods through ReplicaSets/Jobs to parent
+workloads, preserving different SCCs across replicas. No SCC is inferred from
+templates or grants when Pods or annotations are unavailable. Admission evidence
+describes persisted Pods, not admission audit logs, rejected requests, or the
+identity of every mutating admission plugin.
+
+Runtime UID, GID, and supplemental groups are preserved only when exposed by
+`status.*ContainerStatuses[].user.linux`; unavailable runtime identity is not
+replaced with configured runAsUser/runAsGroup or image defaults. Runtime
+capability sets and actual filesystem writability are not observed. SCC
+manifests, admitted configuration, and runtime observations remain distinct.
+SCC API absence is `not_available`; denied/failed reads are `error` with null
+items, not empty policies. Partial evidence persists and returns status 2 while
+collection continues for other namespaces. This inventory does not fetch Secrets
+or private keys. SCC rules and findings remain the responsibility of Core-AI.
+
+### Cluster-wide RBAC inventory
+
+Each selected namespace collection also writes a separate full-cluster snapshot
+at `_cluster/rbac/run-<id>/inventory.json`. It lists namespaces, ServiceAccounts,
+Roles and RoleBindings across **all** namespaces, including system namespaces,
+plus ClusterRoles and ClusterRoleBindings. The service account needs cluster-wide
+`list` permission for these resources. Each source records its status and
+observation time; a denied list or invalid role reference makes the collection
+incomplete (exit status 2), while retaining the available evidence. Bindings
+whose referenced role is absent from a successful list are recorded as
+`resolution.status: not_found` and reported as a warning, not a collection
+failure. The lists are separate snapshots and may reflect concurrent changes;
+other bindings may still grant the subjects access.
+
+Bindings preserve User, Group and ServiceAccount subjects, roleRef, namespace
+or cluster scope, and the resolved role with all its rules, including wildcards,
+Secret resource names and non-resource URLs. Namespaced roles resolve only in
+the binding's namespace; a RoleBinding to a ClusterRole remains namespace-scoped.
+ServiceAccount references include their resolved namespace and observation status;
+the account inventory records `automountServiceAccountToken` as true, false or
+null (unspecified), not the effective Pod setting, which can override it.
+Group membership beyond the recorded subjects is not enumerated; the evidence
+is not an access review and does not model other authorizers. The RBAC
+inventory retains no Secret contents, credentials, token references, labels or
+annotations.
+
+### Network isolation inventory
+
+Each selected namespace writes
+`<output_dir>/<namespace>/resources/network-isolation/run-<id>/inventory.json`.
+Its `cluster_inventory` is a path relative to the output root, pointing to
+`_cluster/network-isolation/run-<id>/inventory.json`. Both files share the
+same run ID. A separate cluster snapshot is taken for each namespace, so
+snapshots can reflect changes between collections.
+
+The namespaced inventory preserves complete Kubernetes NetworkPolicy objects,
+including default-deny policies, selectors, every ingress and egress rule,
+ipBlocks, ports and protocols. It also collects installed OpenShift
+EgressFirewall and EgressNetworkPolicy, Calico NetworkPolicy, and Cilium
+NetworkPolicy APIs. Pod labels, IPs, host-network status and identity are
+recorded for the selected namespace. The separate cluster inventory includes
+namespace identities and labels, OpenShift Network configuration (`spec` and
+`status`, including the network type), and installed AdminNetworkPolicy,
+BaselineAdminNetworkPolicy, Calico GlobalNetworkPolicy and Cilium
+ClusterwideNetworkPolicy resources. Selectors remain in the original policy
+objects; namespace labels cover all namespaces, but pod labels cover only
+namespaces selected for collection. Collection is not an atomic cluster snapshot.
+
+Each source reports `collected` with its items, `not_configured` with an empty
+array after a successful list, `not_available` when discovery confirms the API
+is absent, or `error`/`not_collected` with null items on read/discovery failure.
+Network, SCC and RBAC list sources also include `collection_status`:
+`collected`, `empty`, `not_available`, `not_collected`, `not_authorized`, or
+`failed`. A successful empty list does not prove that a particular object was
+absent. Their API command errors omit the raw server response.
+An inaccessible source or failed API discovery returns status 2 while retaining
+partial evidence and continuing with other namespaces. This inventory does not
+calculate effective connectivity or account for all possible vendor-specific
+policies; `effective_flow` is explicitly `not_collected`. API availability
+does not establish which CNI is enforcing traffic.
+
+The service account needs list access to Pods and NetworkPolicies in selected
+namespaces, Namespaces cluster-wide, the OpenShift Network configuration, and
+the installed optional policy resources. The chart adds a narrowly scoped
+cluster role for the optional policy APIs and Network configuration when
+`rbac.createClusterRoleBinding` is enabled; the configured cluster-reader role
+must provide the core resource permissions.
+
 ### Certificate metadata
 
 The namespace collector runs the certificate collector automatically. It can
@@ -192,8 +381,11 @@ bash collectors/oc_collect_certificates.sh -n app-a -o ./output
 
 Read access to all three resource kinds is required. Ensure the configured
 service account has permission to list Secrets in the selected namespaces;
-do not grant wider access than needed. An inaccessible resource or malformed
-certificate makes the namespace collection fail and leaves partial results.
+do not grant wider access than needed. The Helm chart grants this permission
+cluster-wide when `rbac.createClusterRoleBinding` is enabled. Listing Secrets
+exposes their complete contents, including private keys, not just certificate
+metadata. An inaccessible resource or malformed certificate makes the namespace
+collection fail and leaves partial results.
 
 It scans PEM certificate blocks in Secret `data`, ConfigMap `data` and
 `binaryData`, and Route `certificate`, `caCertificate`, and
@@ -248,10 +440,23 @@ using the local OpenSSL client and trust store. It performs one handshake per Ro
 with a 10-second timeout, validates the server hostname and certificate chain,
 and records the negotiated protocol, cipher and key exchange when available.
 The client version and failure status are recorded. Failed probes produce a
-warning and an `incomplete` probe summary but do not stop the collection. A successful handshake is
+warning and an `incomplete` probe summary but do not make the collection return
+a nonzero exit status. Failures to collect or write the evidence still fail the
+command. A successful handshake is
 evidence only for that client and connection; an absent hybrid/PQC negotiation
 does not establish lack of support. It does not test all clients, algorithms,
 TLS versions, PKI operations, or application compatibility.
+
+For Routes signed by a trusted private CA, create a ConfigMap in the Harvester
+namespace containing the PEM trust bundle, then set
+`routeTLS.trustedCA.configMapName` and, if necessary, `routeTLS.trustedCA.key`
+in the Helm values. The configured bundle is combined with the system CA file
+and directory for Route probes only;
+standalone collectors can set `HARVESTER_TLS_CA_FILE` to the bundle path.
+An absent configured file fails collection rather than disabling verification.
+Only trust independently verified CAs. Hostname checks and OpenSSL's security
+level remain enabled; an insecure certificate key must be replaced at its
+source, not accepted by the collector.
 
 The versioned JSON (`schema_version: 3`) includes `namespace`, `collected_at`,
 `routes`, `pods`, `certificate_evidence`, `tls_client`, `tls_probe_summary`,
@@ -497,9 +702,9 @@ The health endpoint works from a repository checkout. Collection endpoints invok
 
 ### Sanitization and Data Handling
 
-Secret manifest removal and value anonymization are separate operations:
+Secret-manifest removal, private-key redaction, and value anonymization are separate operations:
 
-- `oc_remove_secret_manifests.sh` detects YAML files whose `kind` line is `Secret`. It reports matches in dry-run mode and deletes them only without `--dry-run`.
+- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`, redacts PEM private-key blocks, and removes files when a key cannot be redacted. `--dry-run` reports matches without changing them.
 - `src/anonymization.py` is not called automatically by `run-ocp.sh` or the API. Run it manually against a copied or reviewed directory:
 
 ```bash
@@ -510,7 +715,7 @@ The anonymizer applies regular expressions for identifiers and contact data, tok
 
 ### OpenShift Deployment
 
-The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role.
+The example values file is configured for a `shiftwise-ai` namespace, a `10Gi` PVC, a `ClusterIP` service on port `8000`, and a service account with the `cluster-reader` cluster role plus permission to list Secrets, supported network isolation resources, SCCs, and RBAC resources. A separate chart-managed cluster role grants `get` and `list` on the additional resource types collected by the namespace collector, across all namespaces. Review this cluster-wide access before deployment. Setting `rbac.createClusterRoleBinding=false` disables the bindings and chart-managed roles; provide the necessary permissions separately.
 
 ### Helm only
 
@@ -520,7 +725,7 @@ helm upgrade --install kubeoptix-harvester ./helm/kubeoptix-harvester \
   -f ./helm/kubeoptix-harvester/values.example.yaml
 ```
 
-The chart can create the namespace, `ImageStream`, `BuildConfig`, service account, optional `ClusterRoleBinding`, `StatefulSet`, `Service`, and PVC. Set `build.sourceSecret.create=true` and provide the Git username/token when the source repository is private.
+The chart can create the namespace, `ImageStream`, `BuildConfig`, service account, optional cluster roles and bindings, `StatefulSet`, `Service`, and PVC. Set `build.sourceSecret.create=true` and provide the Git username/token when the source repository is private.
 
 ### Installation helper
 
@@ -573,9 +778,9 @@ Contributions are welcome. Read the repository's [CONTRIBUTING.md](CONTRIBUTING.
 ## Security
 
 > [!WARNING]
-> Collection may read sensitive cluster resources, including Secrets. The certificate collector stores metadata rather than PEM/private-key content, but the namespace collector separately exports ConfigMap and Route manifests that may themselves contain sensitive data. Active TLS Route probes run by default; only collect from namespaces and endpoints for which you are authorized.
+> Collection may read sensitive cluster resources, including Secrets. Secret manifests are removed and PEM private-key blocks are redacted before collected namespace artifacts are retained. ConfigMaps and Route manifests may still contain other sensitive data. Active TLS Route probes run by default; only collect from namespaces and endpoints for which you are authorized.
 
-Secret-manifest deletion is a separate operation and defaults to dry-run in the collection flow. Review results before requesting deletion. Regex-based anonymization is not a guarantee that all sensitive data has been removed. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
+The collection flow removes Secret manifests and redacts PEM private keys automatically. Other sensitive values may still be present; review artifacts and use the anonymizer where appropriate. Regex-based anonymization is not a guarantee that all sensitive data has been removed. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
 
 ## License
 

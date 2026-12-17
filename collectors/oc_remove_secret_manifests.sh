@@ -7,12 +7,13 @@ Usage:
   oc_remove_secret_manifests.sh -d <directory> [--dry-run]
 
 Description:
-  Recursively scans a directory, looks for YAML manifests with kind: Secret,
-  and deletes the matching files.
+  Recursively removes YAML Secret manifests and redacts PEM private keys from
+  collected artifacts. It removes any file whose private key cannot be redacted.
+  Python 3 is required for private-key redaction.
 
 Options:
   -d, --dir       Root directory to scan
-  --dry-run       List the files found without deleting them
+  --dry-run       List sensitive artifacts without changing them
 EOF
 }
 
@@ -115,41 +116,103 @@ main() {
 
   [[ -n "$target_dir" ]] || fail "Specify the directory with -d|--dir"
   [[ -d "$target_dir" ]] || fail "Directory not found: $target_dir"
+  command -v python3 >/dev/null 2>&1 || fail "Command 'python3' not found in PATH"
 
   local found_count=0
-  local removed_count=0
+  local secret_count=0
+  local private_key_count=0
+  local private_key_removed_count=0
   local file
   local files=()
 
   while IFS= read -r -d '' file; do
     files+=("$file")
-  done < <(find "$target_dir" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0)
+  done < <(find "$target_dir" -type f -print0)
 
   local total_files=${#files[@]}
   show_progress "Scanning files" 0 "$total_files"
 
   for index in "${!files[@]}"; do
     file="${files[$index]}"
-    if grep -Eq '^[[:space:]]*kind:[[:space:]]*Secret([[:space:]]*$)' "$file"; then
+    local is_secret_manifest="false"
+    local has_private_key="false"
+    if [[ "$file" == *.yaml || "$file" == *.yml ]] \
+      && grep -Eq '^[[:space:]]*kind:[[:space:]]*Secret([[:space:]]*$)' "$file"; then
+      is_secret_manifest="true"
+    fi
+    if grep -Eq -- '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' "$file"; then
+      has_private_key="true"
+    fi
+
+    if [[ "$is_secret_manifest" == "true" || "$has_private_key" == "true" ]]; then
       found_count=$((found_count + 1))
       if [[ "$dry_run" == "true" ]]; then
-        log "Found Secret: $file"
-      else
+        log "Found sensitive artifact: $file"
+      elif [[ "$is_secret_manifest" == "true" ]]; then
+        secret_count=$((secret_count + 1))
         rm -f -- "$file"
-        removed_count=$((removed_count + 1))
-        log "Deleted Secret: $file"
+      else
+        if ! python3 - "$file" <<'PY'
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+path = Path(sys.argv[1])
+pattern = re.compile(
+    rb"-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----.*?-----END \1-----",
+    re.DOTALL,
+)
+content = path.read_bytes()
+redacted, count = pattern.subn(b"[PRIVATE_KEY_REDACTED]", content)
+if not count:
+    raise SystemExit(1)
+
+mode = path.stat().st_mode & 0o777
+descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+try:
+    with os.fdopen(descriptor, "wb") as destination:
+        destination.write(redacted)
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+except OSError:
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+    raise
+PY
+        then
+          if rm -f -- "$file"; then
+            private_key_removed_count=$((private_key_removed_count + 1))
+          else
+            fail "Could not redact or remove private-key material in: $file"
+          fi
+        else
+          private_key_count=$((private_key_count + 1))
+        fi
+      fi
+      if [[ "$dry_run" == "true" ]]; then
+        if [[ "$is_secret_manifest" == "true" ]]; then
+          secret_count=$((secret_count + 1))
+        else
+          private_key_count=$((private_key_count + 1))
+        fi
       fi
     fi
     show_progress "Scanning files" "$((index + 1))" "$total_files"
   done
   clear_progress_line
 
-  if [[ "$dry_run" == "true" ]]; then
-    log "Dry-run completed. Secrets found: $found_count"
-  else
-    log "Scan completed. Secrets found: $found_count, deleted: $removed_count"
-  fi
   finish_status_line
+  if [[ "$dry_run" == "true" ]]; then
+    printf '[INFO] Dry-run: %d sensitive artifacts; %d Secret manifests; %d private-key files\n' \
+      "$found_count" "$secret_count" "$private_key_count"
+  else
+    printf '[INFO] Sanitized: %d Secret manifests removed; %d private-key files redacted; %d unredactable files removed\n' \
+      "$secret_count" "$private_key_count" "$private_key_removed_count"
+  fi
 }
 
 main "$@"
