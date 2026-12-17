@@ -154,6 +154,7 @@ def producer(path):
     parts = Path(path).parts
     collectors = {
         "capacity": "src/capacity_inventory.py",
+        "storage": "src/storage_inventory.py",
         "autoscaling": "src/autoscaling_inventory.py",
         "network-isolation": "src/network_isolation.py",
         "security-context": "src/security_context.py",

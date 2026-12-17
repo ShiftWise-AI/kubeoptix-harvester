@@ -15,8 +15,8 @@ Usage:
 Description:
   Executes the simplified collection for multiple namespaces and organizes the
   output by namespace/application.
-  Collects pod logs, namespace resources, capacity and autoscaling inventories, and certificate
-  metadata, network isolation, SCC/Pod security, and cluster-wide RBAC evidence.
+  Collects pod logs, namespace resources, capacity and storage inventories,
+  autoscaling, certificate, network isolation, SCC/Pod security, and cluster-wide RBAC evidence.
 EOF
 }
 
@@ -112,7 +112,7 @@ for index in "${!NAMESPACE_LIST[@]}"; do
 done
 
 if (( COLLECTION_INCOMPLETE )); then
-  echo "[ERROR] Collection completed with incomplete autoscaling, network, security context or RBAC evidence" >&2
+  echo "[ERROR] Collection completed with incomplete storage, autoscaling, network, security context or RBAC evidence" >&2
   exit 2
 fi
 

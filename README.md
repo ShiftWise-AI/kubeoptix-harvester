@@ -37,6 +37,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
 - Records namespace ResourceQuota usage and limits, LimitRange defaults, and effective pod resource values.
+- Correlates PVCs with PV, StorageClass, CSI, attachment, topology, snapshot, and backup/recovery metadata without exporting sensitive volume handles or parameters.
 - Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
 - Collects TLS migration evidence and automatically probes Route TLS endpoints.
 - Removes common secret and sensitive data patterns from collected files.
@@ -102,7 +103,7 @@ kubeoptix-harvester/
 - `oc` authenticated to the target OpenShift/Kubernetes cluster.
 - Python 3 and Bash with standard shell utilities.
 - `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata collection.
-- Read permissions for the selected namespaces, including ResourceQuotas, LimitRanges, Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
+- Read permissions for the selected namespaces, including ResourceQuotas, LimitRanges, PVCs, Pods, Secrets, ConfigMaps, Routes, and logs; storage inventory also requires read access to PVs, StorageClasses, VolumeAttachments, CSI drivers, and optional snapshot/Velero APIs. Worker-node collection also requires node read access.
 - Helm 3 for chart installation; Podman or Docker is optional for building the container image.
 
 ## Quick Start
@@ -150,7 +151,7 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 `run-ocp.sh` performs three steps:
 
 1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, capacity and autoscaling inventories, network isolation,
+2. Collects the selected namespaces, capacity and storage inventories, autoscaling, network isolation,
    security context and cluster-wide RBAC evidence, certificate metadata, and TLS migration evidence with
    `oc_collect_all_namespaces.sh`, including active Route probes.
 3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
@@ -234,6 +235,19 @@ from persisted Pod specs after admission. The report identifies namespaces
 without a ResourceQuota or LimitRange and records collection timestamps,
 resource versions, creation timestamps, and source resource kinds. A failed
 read is reported as an error rather than as an absent quota.
+
+### Namespace storage inventory
+
+Each namespace collection writes
+`<output_dir>/<namespace>/resources/storage/run-<unique-id>/inventory.json`.
+PVCs are correlated with PV claim references and report pending, bound, or
+mismatch states while preserving Kubernetes access modes. The inventory includes
+PV phase and capacity, related StorageClass and CSI driver metadata, attachment
+state, zone topology, pod-to-node observations, and available snapshot and
+Velero backup/restore metadata. Volume handles, CSI volume attributes, attachment
+details, snapshot handles, and StorageClass parameters are not exported.
+Usage, IOPS, latency, and throughput are marked unavailable because runtime
+storage metrics are not collected.
 
 ### Autoscaling and disruption inventory
 

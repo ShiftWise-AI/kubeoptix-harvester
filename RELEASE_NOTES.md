@@ -5,6 +5,7 @@
 ### Added
 
 - Added per-namespace capacity inventories for ResourceQuota spec/status usage and limits, LimitRange defaults, and effective container resource values observed in admitted Pods.
+- Added per-namespace storage inventories correlating PVC/PV state, access modes, StorageClass, CSI attachments and topology, plus sanitized snapshot and backup/recovery metadata. Runtime usage and performance metrics are explicitly marked unavailable.
 - Inventories explicitly report missing quotas and LimitRanges and retain collection timestamps, source resources, resource versions, and creation timestamps.
 - Added network isolation inventories preserving NetworkPolicy rules and selectors, Pod and namespace labels, supported administrative and CNI-specific policies, and OpenShift network configuration. Cluster-wide evidence is stored separately.
 - Network inventories distinguish empty, unavailable, and uncollected or failed sources; effective network flows are not evaluated.
