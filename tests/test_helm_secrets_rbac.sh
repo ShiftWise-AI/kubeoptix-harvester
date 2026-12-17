@@ -26,6 +26,7 @@ additional_role="$(helm template test "$CHART" -f "$VALUES" --show-only template
 printf '%s\n' "$additional_role" | python3 -c '
 import json, sys
 expected = {
+    "autoscaling.k8s.io": {"verticalpodautoscalers"},
     "monitoring.openshift.io": {"alertingrules", "alertrelabelconfigs"},
     "monitoring.coreos.com": {"alertmanagerconfigs", "alertmanagers", "podmonitors", "probes", "prometheuses", "prometheusrules", "servicemonitors", "thanosrulers"},
     "network.operator.openshift.io": {"operatorpkis"},

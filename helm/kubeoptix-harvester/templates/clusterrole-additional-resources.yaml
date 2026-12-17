@@ -6,6 +6,9 @@ metadata:
   labels:
     {{- include "kubeoptix-harvester.labels" . | nindent 4 }}
 rules:
+  - apiGroups: ["autoscaling.k8s.io"]
+    resources: ["verticalpodautoscalers"]
+    verbs: ["get", "list"]
   - apiGroups: ["monitoring.openshift.io"]
     resources: ["alertingrules", "alertrelabelconfigs"]
     verbs: ["get", "list"]
