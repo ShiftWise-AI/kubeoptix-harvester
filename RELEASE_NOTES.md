@@ -10,6 +10,8 @@
 - Network inventories distinguish empty, unavailable, and uncollected or failed sources; effective network flows are not evaluated.
 - Added SCC manifests and RBAC grant evidence, authorized ServiceAccount associations, controller security templates, and per-Pod admission SCCs. Admitted security contexts and runtime UID/GID observations remain separate; no Secrets or private keys are collected by this inventory.
 - Added cluster-wide RBAC inventories with all namespace and cluster role bindings, resolved role rules, subject identities, ServiceAccount token automount settings, and explicit partial-collection status. Secret contents and tokens are excluded.
+- Added per-container pod log sampling with namespace, pod, container and workload identity, normalized timestamps and levels, startup/shutdown events, and stack traces, summarized in `resources/log-sampling/run-<id>/summary.json`.
+- Log sampling reports `collected`, `empty`, `not_enabled`, `failed` and `expired` statuses with reasons, marks truncated samples, and lists failures and expired logs in the summary. Tokens, credentials and private keys are redacted before logs are written.
 
 ### Changed
 
@@ -17,6 +19,8 @@
 - TLS probe failures are recorded in the evidence and return a nonzero collection status.
 - Incomplete network isolation collection retains partial evidence and returns a nonzero status. The Helm chart grants list access to supported optional network policy APIs.
 - Incomplete SCC/security context collection retains partial evidence and returns status 2. Helm adds read-only SCC and RBAC list permissions, without granting SCC use or impersonation.
+
+- Pod logs are now stored per container as `apps/<app>/pod-logs/<pod>/<container>.log` (previously `<pod>.log`), with previous-container logs saved as `.previous.log`. Failed or partial log sampling retains evidence and returns status 2.
 
 ### Fixed
 

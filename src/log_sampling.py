@@ -17,7 +17,7 @@ LEVELS = {
     "SEVERE": "ERROR", "FATAL": "FATAL", "CRITICAL": "FATAL", "PANIC": "FATAL",
 }
 LEVEL_RE = re.compile(
-    r"(?:\blevel[=:\"' ]+|[\[(<]|\s|^)(" + "|".join(LEVELS) + r")(?:[\])>:\s\"',]|$)", re.IGNORECASE)
+    r"(?:\blevel[=:\"' ]+|[\[(<:]|\s|^)(" + "|".join(LEVELS) + r")(?:[\])>:\s\"',]|$)", re.IGNORECASE)
 TIMESTAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))\s?(.*)$")
 STARTUP_RE = re.compile(r"\b(starting|started|startup|listening on|server running|ready to accept)\b", re.IGNORECASE)
 SHUTDOWN_RE = re.compile(r"\b(shutting down|shutdown|stopping|stopped|terminating|sigterm|graceful)\b", re.IGNORECASE)
@@ -222,7 +222,8 @@ def collect(namespace, output_dir, tail_lines):
     if counts.get("failed"):
         report.update(status="partial" if counts.get("collected") else "failed", reason="container_log_failures")
     elif counts.get("collected"):
-        report.update(status="collected", reason=None)
+        expired = counts.get("expired")
+        report.update(status="collected", reason="some_logs_expired" if expired else None)
     elif counts.get("empty"):
         report.update(status="empty", reason="all_logs_empty")
     else:
