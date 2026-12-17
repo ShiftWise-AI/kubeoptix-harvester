@@ -31,8 +31,8 @@ SECRET_PATTERNS = (
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"), "Bearer [REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), "[REDACTED]"),
     (re.compile(r"(?i)\b((?:[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-                r"access[_-]?key|private[_-]?key|credential|authorization)[\w.-]*)\s*[=:]\s*)"
-                r"(?:\"[^\"]*\"|'[^']*'|\S+)"), r"\1[REDACTED]"),
+                r"access[_-]?key|private[_-]?key|credential|authorization)[\w.-]*)[\"']?\s*[=:]\s*)"
+                r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(://[^/\s:@]+:)[^@\s/]+@"), r"\1[REDACTED]@"),
     (re.compile(r"\b(?:sha256~|ghp_|gho_|xox[bap]-|AKIA)[A-Za-z0-9_-]{8,}"), "[REDACTED]"),
 )
