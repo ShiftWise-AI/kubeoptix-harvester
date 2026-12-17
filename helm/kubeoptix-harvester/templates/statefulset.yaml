@@ -41,6 +41,10 @@ spec:
               value: {{ .Values.podEnv.KUBECONFIG | quote }}
             - name: TZ
               value: {{ .Values.podEnv.TZ | quote }}
+            {{- if $routeTLS.allowUnverifiedProbe }}
+            - name: HARVESTER_TLS_ALLOW_UNVERIFIED
+              value: "true"
+            {{- end }}
             {{- if $trustedCA.configMapName }}
             - name: HARVESTER_TLS_CA_FILE
               value: /etc/kubeoptix/route-ca/ca-bundle.crt

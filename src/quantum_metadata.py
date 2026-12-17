@@ -371,12 +371,21 @@ def configured_tls_ca():
     return ca_file
 
 
-def probe_tls(host, port=443):
+def allow_unverified_tls_probe():
+    value = os.environ.get("HARVESTER_TLS_ALLOW_UNVERIFIED", "false").lower()
+    if value not in ("true", "false"):
+        raise ValueError("HARVESTER_TLS_ALLOW_UNVERIFIED must be true or false")
+    return value == "true"
+
+
+def _probe_tls(host, port, verify):
     if not isinstance(host, str) or not HOSTNAME.fullmatch(host):
         return {"status": "invalid_host", "protocol": None, "cipher": None, "key_exchange": None,
                 "verification_error": None, "failure_reason": None}
     command = ["openssl", "s_client", "-connect", f"{host}:{port}", "-servername", host,
-               "-verify_hostname", host, "-verify_return_error", "-brief"]
+               "-verify_hostname", host, "-brief"]
+    if verify:
+        command.append("-verify_return_error")
     ca_file = configured_tls_ca()
     try:
         with ExitStack() as stack:
@@ -426,13 +435,23 @@ def probe_tls(host, port=443):
             None,
         )
     return {
-        "status": "verified" if result.returncode == 0 else "handshake_or_verification_failed",
+        "status": ("verified" if verify else "unverified") if result.returncode == 0
+                  else "handshake_or_verification_failed",
         "protocol": fields.get("Protocol version"),
         "cipher": fields.get("Ciphersuite"),
         "key_exchange": negotiated_group or fields.get("Server Temp Key") or fields.get("Peer Temp Key"),
         "verification_error": verification_error,
         "failure_reason": failure_reason,
     }
+
+
+def probe_tls(host, port=443):
+    allow_unverified = allow_unverified_tls_probe()
+    observation = _probe_tls(host, port, verify=True)
+    if (allow_unverified and observation["status"] == "handshake_or_verification_failed"
+            and observation["verification_error"]):
+        observation["unverified_observation"] = _probe_tls(host, port, verify=False)
+    return observation
 
 
 def collect(namespace, declarations, active, evidence=None, certificates=None):
@@ -530,7 +549,7 @@ def collect(namespace, declarations, active, evidence=None, certificates=None):
         },
         "readiness_summary": readiness_summary(declared, route_evidence, pod_evidence),
         "limitations": [
-            "One local TLS client and one handshake per TLS route; not a compatibility or PQC assessment.",
+            "One local TLS client probes each TLS route; not a compatibility or PQC assessment.",
             "Image identifiers do not establish application or TLS library versions.",
             "HNDL declarations are operator-provided evidence, not inferred risk.",
             "Declared evidence and its status are operator assertions, not independently verified.",
@@ -561,6 +580,7 @@ def main():
     try:
         if args.probe_routes:
             configured_tls_ca()
+            allow_unverified_tls_probe()
         declarations = load_declarations(args.hndl_file)
         evidence = load_evidence(args.evidence_file, args.namespace)
         certificates = certificate_evidence(args.certificates_run, args.namespace)

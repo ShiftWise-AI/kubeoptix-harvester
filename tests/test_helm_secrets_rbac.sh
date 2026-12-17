@@ -62,6 +62,14 @@ if grep -Fq 'HARVESTER_TLS_CA_FILE' <<<"$statefulset"; then
   echo "TLS CA mount unexpectedly enabled by default" >&2
   exit 1
 fi
+if grep -Fq 'HARVESTER_TLS_ALLOW_UNVERIFIED' <<<"$statefulset"; then
+  echo "Unverified TLS probing unexpectedly enabled by default" >&2
+  exit 1
+fi
+unverified_statefulset="$(helm template test "$CHART" -f "$VALUES" --show-only templates/statefulset.yaml \
+  --set routeTLS.allowUnverifiedProbe=true)"
+grep -Fq 'name: HARVESTER_TLS_ALLOW_UNVERIFIED' <<<"$unverified_statefulset"
+grep -Fq 'value: "true"' <<<"$unverified_statefulset"
 statefulset="$(helm template test "$CHART" -f "$VALUES" --show-only templates/statefulset.yaml \
   --set persistence.enabled=false --set routeTLS.trustedCA.configMapName=trusted-ca \
   --set routeTLS.trustedCA.key=roots.pem)"
