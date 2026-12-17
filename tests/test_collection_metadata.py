@@ -81,6 +81,10 @@ class CollectionMetadataTests(unittest.TestCase):
                              ["collected", "collected", "collected", "collected",
                               "empty", "absent", "not_authorized"])
             artifacts = {item["path"]: item for item in manifest["artifacts"]}
+            self.assertEqual(
+                metadata.producer("app/resources/storage/run-x/inventory.json"),
+                "src/storage_inventory.py",
+            )
             self.assertNotIn("old.json", artifacts)
             app_path = "app/apps/demo/deployments/web.yaml"
             self.assertEqual(artifacts[app_path]["sha256"], hashlib.sha256(b"app").hexdigest())

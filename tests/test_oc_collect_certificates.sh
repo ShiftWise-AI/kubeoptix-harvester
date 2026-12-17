@@ -101,6 +101,7 @@ cp "$ROOT/collectors/oc_collect_certificates.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/collectors/oc_remove_secret_manifests.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/capacity_inventory.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/storage_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/autoscaling_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/network_isolation.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/security_context.py" "$FIXTURE_DIR/src/"
@@ -187,6 +188,15 @@ if [[ "$*" == "get roles.rbac.authorization.k8s.io --all-namespaces -o json" ||
   printf '{"items":[]}\n'
   exit 0
 fi
+if [[ "$#" == 4 && "$1" == get && "$3" == -o && "$4" == json ]]; then
+  case "$2" in
+    persistentvolumes|storageclasses.storage.k8s.io|volumeattachments.storage.k8s.io|\
+    csidrivers.storage.k8s.io|volumesnapshotcontents.snapshot.storage.k8s.io)
+      printf '{"items":[]}\n'
+      exit 0
+      ;;
+  esac
+fi
 [[ "$#" == 6 && "$1" == get && "$3" == -n && "$5" == -o ]] \
   || { echo "Unexpected oc arguments: $*" >&2; exit 1; }
 case "$6" in
@@ -203,7 +213,9 @@ case "$6" in
       roles.rbac.authorization.k8s.io|rolebindings.rbac.authorization.k8s.io|serviceaccounts|\
       deployments.apps|statefulsets.apps|daemonsets.apps|replicasets.apps|\
       replicationcontrollers|jobs.batch|cronjobs.batch|poddisruptionbudgets.policy|\
-      verticalpodautoscalers.autoscaling.k8s.io|deploymentconfigs.apps.openshift.io)
+      verticalpodautoscalers.autoscaling.k8s.io|deploymentconfigs.apps.openshift.io|\
+      persistentvolumeclaims|volumesnapshots.snapshot.storage.k8s.io|\
+      backups.velero.io|restores.velero.io)
         printf '{"items":[]}\n'
         exit 0
         ;;

@@ -30,6 +30,7 @@ Description:
     - namespace and cluster network isolation evidence
     - SCC grants, workload security templates, and admitted Pod security evidence
     - cluster-wide RBAC and ServiceAccount evidence
+    - PVC/PV correlation, CSI attachment, topology, snapshots, and recovery metadata
     - autoscaling, disruption budget, and replica evidence
 
   Main output:
@@ -39,6 +40,7 @@ Description:
     - <namespace>/apps/__no_app__/... (items without an application label)
     - <namespace>/resources/<resource-type>/<item-name>.yaml
     - <namespace>/resources/capacity/run-<unique-id>/inventory.json
+    - <namespace>/resources/storage/run-<unique-id>/inventory.json
     - <namespace>/resources/autoscaling/run-<unique-id>/{snapshot,history}.json
     - <namespace>/resources/certificates/run-<unique-id>/...
     - <namespace>/resources/quantum-metadata/run-<unique-id>/evidence.json
@@ -491,6 +493,13 @@ collect_additional_namespace_resources() {
 
   for index in "${!resource_kinds[@]}"; do
     resource_kind="${resource_kinds[$index]}"
+    case "$resource_kind" in
+      persistentvolumeclaims|volumesnapshots.snapshot.storage.k8s.io|\
+      backups.velero.io|restores.velero.io|podvolumebackups.velero.io|\
+      podvolumerestores.velero.io|volumesnapshotlocations.velero.io)
+        continue
+        ;;
+    esac
     safe_resource_kind="$(sanitize_name "$resource_kind")"
     log "Collecting additional resource kind: $resource_kind"
     resource_dir="$ns_dir/resources/$safe_resource_kind"
@@ -565,6 +574,7 @@ main() {
   script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
   local certificate_script="$script_dir/oc_collect_certificates.sh"
   local capacity_script="$script_dir/../src/capacity_inventory.py"
+  local storage_script="$script_dir/../src/storage_inventory.py"
   local autoscaling_script="$script_dir/../src/autoscaling_inventory.py"
   local quantum_script="$script_dir/../src/quantum_metadata.py"
   local network_script="$script_dir/../src/network_isolation.py"
@@ -610,6 +620,7 @@ main() {
   oc whoami >/dev/null 2>&1 || fail "No authenticated OpenShift session. Run: oc login"
   [[ -f "$certificate_script" ]] || fail "Certificate collection script not found: $certificate_script"
   [[ -f "$capacity_script" ]] || fail "Capacity inventory script not found: $capacity_script"
+  [[ -f "$storage_script" ]] || fail "Storage inventory script not found: $storage_script"
   [[ -f "$autoscaling_script" ]] || fail "Autoscaling inventory script not found: $autoscaling_script"
   [[ -f "$quantum_script" ]] || fail "TLS evidence script not found: $quantum_script"
   [[ -f "$network_script" ]] || fail "Network isolation script not found: $network_script"
@@ -631,10 +642,10 @@ main() {
   bash "$sanitizer_script" -d "$ns_dir"
 
   log "Starting simplified collection for namespace=$namespace"
-  log "Step 1/10: collecting namespace resources"
+  log "Step 1/11: collecting namespace resources"
   collect_additional_namespace_resources "$namespace" "$ns_dir"
 
-  log "Step 2/10: collecting core resource manifests"
+  log "Step 2/11: collecting core resource manifests"
   local core_resource_kinds=(
     deployment deploymentconfig statefulset configmap route
     service job replicaset hpa
@@ -644,7 +655,7 @@ main() {
     emit_collection_progress "$(( 30 + (index + 1) * 45 / ${#core_resource_kinds[@]} ))"
   done
 
-  log "Step 3/10: collecting application pod logs"
+  log "Step 3/11: collecting application pod logs"
   finish_status_line
   local log_status=0
   python3 "$log_script" -n "$namespace" -o "$output_dir" --tail-lines "$tail_lines" || log_status=$?
@@ -654,38 +665,45 @@ main() {
   log "Sanitizing collected namespace artifacts"
   bash "$sanitizer_script" -d "$ns_dir"
 
-  log "Step 4/10: collecting namespace capacity inventory"
+  log "Step 4/11: collecting namespace capacity inventory"
   python3 "$capacity_script" -n "$namespace" -o "$output_dir"
 
-  log "Step 5/10: collecting autoscaling and disruption evidence"
+  log "Step 5/11: collecting namespace storage inventory"
+  finish_status_line
+  local storage_status=0
+  python3 "$storage_script" -n "$namespace" -o "$output_dir" || storage_status=$?
+  [[ "$storage_status" -eq 0 || "$storage_status" -eq 2 ]] \
+    || fail "Storage collection failed with exit code $storage_status"
+
+  log "Step 6/11: collecting autoscaling and disruption evidence"
   finish_status_line
   local autoscaling_status=0
   python3 "$autoscaling_script" -n "$namespace" -o "$output_dir" || autoscaling_status=$?
   [[ "$autoscaling_status" -eq 0 || "$autoscaling_status" -eq 2 ]] \
     || fail "Autoscaling collection failed with exit code $autoscaling_status"
 
-  log "Step 6/10: collecting network isolation evidence"
+  log "Step 7/11: collecting network isolation evidence"
   finish_status_line
   local network_status=0
   python3 "$network_script" -n "$namespace" -o "$output_dir" || network_status=$?
   [[ "$network_status" -eq 0 || "$network_status" -eq 2 ]] \
     || fail "Network isolation collection failed with exit code $network_status"
 
-  log "Step 7/10: collecting SCC and Pod security evidence"
+  log "Step 8/11: collecting SCC and Pod security evidence"
   finish_status_line
   local security_status=0
   python3 "$security_script" -n "$namespace" -o "$output_dir" || security_status=$?
   [[ "$security_status" -eq 0 || "$security_status" -eq 2 ]] \
     || fail "Security context collection failed with exit code $security_status"
 
-  log "Step 8/10: collecting cluster-wide RBAC evidence"
+  log "Step 9/11: collecting cluster-wide RBAC evidence"
   finish_status_line
   local rbac_status=0
   python3 "$rbac_script" -o "$output_dir" || rbac_status=$?
   [[ "$rbac_status" -eq 0 || "$rbac_status" -eq 2 ]] \
     || fail "RBAC collection failed with exit code $rbac_status"
 
-  log "Step 9/10: collecting certificate metadata"
+  log "Step 10/11: collecting certificate metadata"
   finish_status_line
   local certificate_output certificate_run
   certificate_output="$(bash "$certificate_script" -n "$namespace" -o "$output_dir")"
@@ -694,7 +712,7 @@ main() {
     || fail "Could not locate certificate metadata run"
   certificate_run="${certificate_output#\[INFO\] Certificate metadata collected in: }"
 
-  log "Step 10/10: collecting TLS migration evidence and probing Routes"
+  log "Step 11/11: collecting TLS migration evidence and probing Routes"
   finish_status_line
   local quantum_args=(-n "$namespace" -o "$output_dir" --certificates-run "$certificate_run")
   if [[ -n "$evidence_file" ]]; then
@@ -704,13 +722,13 @@ main() {
     || fail "TLS evidence collection failed with exit code $?"
   emit_collection_progress 100
 
-  if [[ "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 ]]; then
-    log "Collection artifacts saved, but autoscaling, network, security context, RBAC or log evidence is incomplete: $ns_dir"
+  if [[ "$storage_status" -eq 2 || "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 ]]; then
+    log "Collection artifacts saved, but storage, autoscaling, network, security context, RBAC or log evidence is incomplete: $ns_dir"
   else
     log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
   fi
   finish_status_line
-  if [[ "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 ]]; then
+  if [[ "$storage_status" -eq 2 || "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 ]]; then
     return 2
   fi
 }
