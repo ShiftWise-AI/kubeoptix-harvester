@@ -107,6 +107,7 @@ cp "$ROOT/src/security_context.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/rbac_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/collection_metadata.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/log_sampling.py" "$FIXTURE_DIR/src/"
 export HARVESTER_METADATA_ACTIVE=1
 jq -n '{items: [{
   kind: "Pod", apiVersion: "v1",
@@ -148,6 +149,11 @@ cat > "$FIXTURE_DIR/bin/oc" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$*" == "whoami" ]]; then
+  exit 0
+fi
+if [[ "$#" == 8 && "$1" == logs && "$2" == app-pod && "$3" == -n &&
+      "$5" == -c && "$6" == web && "$7" == --timestamps && "$8" == --tail=300 ]]; then
+  printf '2026-01-02T03:04:05Z INFO started\n'
   exit 0
 fi
 if [[ "$*" == "api-resources -o name" ]]; then
@@ -236,6 +242,11 @@ bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
 grep -q 'WARNING: one or more TLS probes failed' "$FIXTURE_DIR/integrated-errors" \
   || fail "Missing TLS probe warning"
 for namespace in app-a app-b; do
+  log_summary="$(find "$FIXTURE_DIR/integrated/$namespace/resources/log-sampling" -name summary.json)"
+  jq -e --arg namespace "$namespace" \
+    '.namespace == $namespace and .status == "collected" and
+     .pods[0].containers[0].status == "collected"' "$log_summary" >/dev/null \
+    || fail "Log sampling is incomplete for $namespace"
   autoscaling="$(find "$FIXTURE_DIR/integrated/$namespace/resources/autoscaling" -name snapshot.json)"
   jq -e 'all(.resources[]; .status == "empty" or .status == "collected")' \
     "$autoscaling" >/dev/null || fail "Autoscaling inventory is incomplete for $namespace"

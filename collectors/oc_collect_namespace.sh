@@ -33,7 +33,8 @@ Description:
     - autoscaling, disruption budget, and replica evidence
 
   Main output:
-    - <namespace>/apps/<app>/pod-logs/<pod>.log
+    - <namespace>/apps/<app>/pod-logs/<pod>/<container>.log
+    - <namespace>/resources/log-sampling/run-<id>/summary.json
     - <namespace>/apps/<app>/<resource-type>/<item-name>.yaml
     - <namespace>/apps/__no_app__/... (items without an application label)
     - <namespace>/resources/<resource-type>/<item-name>.yaml
@@ -568,6 +569,7 @@ main() {
   local quantum_script="$script_dir/../src/quantum_metadata.py"
   local network_script="$script_dir/../src/network_isolation.py"
   local security_script="$script_dir/../src/security_context.py"
+  local log_script="$script_dir/../src/log_sampling.py"
   local rbac_script="$script_dir/../src/rbac_inventory.py"
   local sanitizer_script="$script_dir/oc_remove_secret_manifests.sh"
 
@@ -643,7 +645,12 @@ main() {
   done
 
   log "Step 3/10: collecting application pod logs"
-  collect_pod_logs_grouped_by_app "$namespace" "$ns_dir" "$tail_lines"
+  finish_status_line
+  local log_status=0
+  python3 "$log_script" -n "$namespace" -o "$output_dir" --tail-lines "$tail_lines" || log_status=$?
+  [[ "$log_status" -eq 0 || "$log_status" -eq 2 ]] \
+    || fail "Log sampling failed with exit code $log_status"
+  emit_collection_progress 95
   log "Sanitizing collected namespace artifacts"
   bash "$sanitizer_script" -d "$ns_dir"
 
@@ -697,13 +704,13 @@ main() {
     || fail "TLS evidence collection failed with exit code $?"
   emit_collection_progress 100
 
-  if [[ "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 ]]; then
-    log "Collection artifacts saved, but autoscaling, network, security context or RBAC evidence is incomplete: $ns_dir"
+  if [[ "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 ]]; then
+    log "Collection artifacts saved, but autoscaling, network, security context, RBAC or log evidence is incomplete: $ns_dir"
   else
     log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
   fi
   finish_status_line
-  if [[ "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 ]]; then
+  if [[ "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 ]]; then
     return 2
   fi
 }
