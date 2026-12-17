@@ -141,7 +141,7 @@ The main configurable values are exposed through Helm values and command options
 | `--tail-lines` | `300` | Maximum log lines collected per pod |
 | `routeTLS.trustedCA.configMapName` | empty | Existing ConfigMap containing a trusted Route CA bundle |
 | `routeTLS.trustedCA.key` | `ca-bundle.crt` | ConfigMap key containing the PEM CA bundle |
-| `routeTLS.allowUnverifiedProbe` | `false` | Allow an additional unverified handshake after certificate verification fails |
+| `routeTLS.allowUnverifiedProbe` | `true` in example values | Allow an additional unverified handshake after certificate verification fails |
 
 Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.example.yaml) and the detailed [configuration reference](#configuration-reference) before deployment. The in-cluster service account uses a token to access the Kubernetes API; review RBAC permissions and grant only the access collection requires.
 
@@ -453,7 +453,7 @@ python3 src/quantum_metadata.py -n app-a -o ./output --no-probe-routes
 
 When active, the collector connects from the
 collector's network to each TLS Route's configured host on port 443, with SNI,
-using the local OpenSSL client and trust store. By default, it performs one handshake per Route
+using the local OpenSSL client and trust store. It first performs one handshake per Route
 with a 10-second timeout, validates the server hostname and certificate chain,
 and records the negotiated protocol, cipher and key exchange when available.
 The client version and failure status are recorded. Failed probes produce a
@@ -475,7 +475,8 @@ Only trust independently verified CAs. Hostname checks and OpenSSL's security
 level remain enabled for verified probes; an insecure certificate key must be
 replaced at its source.
 
-For test environments, `routeTLS.allowUnverifiedProbe=true` enables a second
+The example Helm values enable `routeTLS.allowUnverifiedProbe=true` for test
+environments, adding a second
 handshake after certificate verification fails. Standalone collectors can set
 `HARVESTER_TLS_ALLOW_UNVERIFIED=true`. The original verified result and
 incomplete summary are preserved; the additional result is recorded under
@@ -485,7 +486,8 @@ backend. Verification errors such as a weak certificate key remain visible.
 Collected certificate metadata also reports public-key size and legacy findings
 when available; private keys are not retained. This mode does not lower
 OpenSSL's security level, so some weak configurations may still prevent a
-handshake. Enable it only for authorized test routes.
+handshake. Set `routeTLS.allowUnverifiedProbe=false` outside authorized test
+environments.
 
 Certificate metadata and weak-key assessments remain in `certificate_evidence`
 even when a TLS handshake fails, so downstream consumers can assess the
