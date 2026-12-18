@@ -190,6 +190,9 @@ errors contain no server error details. Run status may be `incomplete` even
 when the legacy collection command exits successfully. An `oc` client version
 reported as `unknown` is recorded as null with
 `client_version_status: not_available`.
+The top-level `collection_status_reasons` field lists sanitized reasons for
+`incomplete` or `failed` runs, derived from the same execution's exit code,
+source journal and scope.
 Unavailable previous-container logs are recorded as `not_available` and make
 the run incomplete; existing current-container logs remain available.
 
