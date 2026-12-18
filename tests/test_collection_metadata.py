@@ -18,6 +18,42 @@ spec.loader.exec_module(metadata)
 
 
 class CollectionMetadataTests(unittest.TestCase):
+    def test_collection_status_is_derived_from_exit_sources_and_scope(self):
+        normal_scope = {"expected_artifacts": []}
+        normal_events = [
+            {"command": "oc get", "status": "collected"},
+            {"command": "oc get", "status": "empty"},
+            {"command": "oc api-resources", "status": "not_available"},
+        ]
+        self.assertEqual(
+            metadata.classify_collection_status(0, normal_events, normal_scope),
+            ("collected", []),
+        )
+        self.assertEqual(
+            metadata.classify_collection_status(
+                0,
+                [{"command": "oc get", "status": "not_authorized"}],
+                normal_scope,
+            )[0],
+            "incomplete",
+        )
+        self.assertEqual(
+            metadata.classify_collection_status(
+                1,
+                [{"command": "oc get", "status": "collected"}],
+                normal_scope,
+            )[0],
+            "failed",
+        )
+        missing_scope = {
+            "expected_artifacts": [
+                {"namespace": "app", "resource": "capacity", "status": "not_collected"},
+            ],
+        }
+        status, reasons = metadata.classify_collection_status(0, normal_events, missing_scope)
+        self.assertEqual(status, "incomplete")
+        self.assertIn("missing_expected_artifacts", reasons)
+
     def test_unavailable_previous_logs_remain_explicit_and_incomplete(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -165,10 +201,11 @@ class CollectionMetadataTests(unittest.TestCase):
             oc.write_text("#!/bin/sh\nexit 1\n")
             oc.chmod(0o700)
             with patch.dict(os.environ, {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}):
-                status = metadata.run_collection(root / "output", [sys.executable, "-c", "exit(2)"])
+                status = metadata.run_collection(root / "output", [sys.executable, "-c", "exit(1)"])
             manifest = json.loads(next((root / "output").glob("_collection-metadata/run-*/manifest.json")).read_text())
-            self.assertEqual(status, 2)
-            self.assertEqual(manifest["collection_status"], "incomplete")
+            self.assertEqual(status, 1)
+            self.assertEqual(manifest["collection_status"], "failed")
+            self.assertIn("exit_code_failed", manifest["collection_status_reasons"])
             self.assertIsNone(manifest["cluster_id"])
             self.assertEqual(manifest["cluster_id_status"], "failed")
 

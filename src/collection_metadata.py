@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run a collection and record a sanitized, per-artifact provenance manifest."""
 
+from __future__ import annotations
+
 import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -11,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Any
 import uuid
 
 
@@ -238,6 +241,40 @@ def collection_scope(command, artifacts):
     }
 
 
+def classify_collection_status(
+    exit_code: int,
+    events: list[dict[str, Any]],
+    scope: dict[str, Any],
+) -> tuple[str, list[str]]:
+    reasons = []
+    if exit_code not in (0, 2):
+        reasons.append("exit_code_failed")
+    elif exit_code == 2:
+        reasons.append("exit_code_incomplete")
+
+    for event in events:
+        status = event["status"]
+        if status == "failed":
+            if "source_failed" not in reasons:
+                reasons.append("source_failed")
+        elif status == "not_authorized":
+            if "source_not_authorized" not in reasons:
+                reasons.append("source_not_authorized")
+        elif status == "not_available" and event["command"] == "oc logs":
+            if "previous_logs_not_available" not in reasons:
+                reasons.append("previous_logs_not_available")
+
+    if any(item["status"] == "not_collected"
+           for item in scope["expected_artifacts"]):
+        reasons.append("missing_expected_artifacts")
+
+    if reasons and exit_code not in (0, 2):
+        return "failed", reasons
+    if reasons:
+        return "incomplete", reasons
+    return "collected", []
+
+
 def run_collection(root, command):
     root.mkdir(parents=True, exist_ok=True)
     before = files(root)
@@ -300,14 +337,6 @@ def run_collection(root, command):
     after = files(root)
     expires = (datetime.fromisoformat(end.replace("Z", "+00:00")) + timedelta(hours=24))
     expires_at = expires.isoformat(timespec="microseconds").replace("+00:00", "Z")
-    incomplete = result.returncode != 0 or any(
-        event["status"] in ("failed", "not_authorized")
-        or (event["command"] == "oc logs" and event["status"] == "not_available")
-        for event in events
-    )
-    run_status = "failed" if result.returncode not in (0, 2) else (
-        "incomplete" if incomplete else "collected"
-    )
     artifact_sources = {
         event["artifact_path"]: index for index, event in enumerate(events)
         if "artifact_path" in event
@@ -341,6 +370,12 @@ def run_collection(root, command):
             "collection_status": (events[source_index]["status"] if source_index is not None
                                   else "unknown"),
         })
+    scope = collection_scope(command, artifacts)
+    run_status, status_reasons = classify_collection_status(
+        result.returncode,
+        events,
+        scope,
+    )
     run_id = uuid.uuid4().hex
     manifest = {
         "schema_version": 1, "run_id": run_id, "collected_at": end,
@@ -350,9 +385,10 @@ def run_collection(root, command):
         "client_version": client_version, "client_version_status": version_status,
         "freshness": {"observed_at": end, "expires_at": expires_at},
         "collection_status": run_status,
+        "collection_status_reasons": status_reasons,
         "exit_code": result.returncode,
         "sources": events, "artifacts": artifacts,
-        "scope": collection_scope(command, artifacts),
+        "scope": scope,
         "deduplication": {"precedence": ["apps", "resources"],
                           "objects": deduplication(artifacts)},
     }
