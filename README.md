@@ -141,6 +141,7 @@ The main configurable values are exposed through Helm values and command options
 | `--tail-lines` | `300` | Maximum log lines collected per pod |
 | `routeTLS.trustedCA.configMapName` | empty | Existing ConfigMap containing a trusted Route CA bundle |
 | `routeTLS.trustedCA.key` | `ca-bundle.crt` | ConfigMap key containing the PEM CA bundle |
+| `routeTLS.allowUnverifiedProbe` | `true` in example values | Allow an additional unverified handshake after certificate verification fails |
 
 Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.example.yaml) and the detailed [configuration reference](#configuration-reference) before deployment. The in-cluster service account uses a token to access the Kubernetes API; review RBAC permissions and grant only the access collection requires.
 
@@ -189,6 +190,8 @@ errors contain no server error details. Run status may be `incomplete` even
 when the legacy collection command exits successfully. An `oc` client version
 reported as `unknown` is recorded as null with
 `client_version_status: not_available`.
+Unavailable previous-container logs are recorded as `not_available` and make
+the run incomplete; existing current-container logs remain available.
 
 When a resource appears under both `apps/` and `resources/`, the manifest
 selects `apps/` first and records both paths and checksums, including whether
@@ -450,7 +453,7 @@ python3 src/quantum_metadata.py -n app-a -o ./output --no-probe-routes
 
 When active, the collector connects from the
 collector's network to each TLS Route's configured host on port 443, with SNI,
-using the local OpenSSL client and trust store. It performs one handshake per Route
+using the local OpenSSL client and trust store. It first performs one handshake per Route
 with a 10-second timeout, validates the server hostname and certificate chain,
 and records the negotiated protocol, cipher and key exchange when available.
 The client version and failure status are recorded. Failed probes produce a
@@ -469,8 +472,28 @@ and directory for Route probes only;
 standalone collectors can set `HARVESTER_TLS_CA_FILE` to the bundle path.
 An absent configured file fails collection rather than disabling verification.
 Only trust independently verified CAs. Hostname checks and OpenSSL's security
-level remain enabled; an insecure certificate key must be replaced at its
-source, not accepted by the collector.
+level remain enabled for verified probes; an insecure certificate key must be
+replaced at its source.
+
+The example Helm values enable `routeTLS.allowUnverifiedProbe=true` for test
+environments, adding a second
+handshake after certificate verification fails. Standalone collectors can set
+`HARVESTER_TLS_ALLOW_UNVERIFIED=true`. The original verified result and
+incomplete summary are preserved; the additional result is recorded under
+`tls_observation.unverified_observation` and a successful handshake has status
+`unverified`. It does not authenticate the endpoint and may reach a different
+backend. Verification errors such as a weak certificate key remain visible.
+Collected certificate metadata also reports public-key size and legacy findings
+when available; private keys are not retained. This mode does not lower
+OpenSSL's security level, so some weak configurations may still prevent a
+handshake. Set `routeTLS.allowUnverifiedProbe=false` outside authorized test
+environments.
+
+Certificate metadata and weak-key assessments remain in `certificate_evidence`
+even when a TLS handshake fails, so downstream consumers can assess the
+available certificates independently of the Route observation. A connection
+failure alone does not establish that a certificate is weak, and certificates
+cannot be attributed to a Route without supporting association evidence.
 
 The versioned JSON (`schema_version: 3`) includes `namespace`, `collected_at`,
 `routes`, `pods`, `certificate_evidence`, `tls_client`, `tls_probe_summary`,
@@ -667,7 +690,7 @@ curl http://localhost:8000/assessment
 curl -X DELETE http://localhost:8000/assessment
 ```
 
-`GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment` and returns `404` before that directory exists. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
+`GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment`, returns `404` before that directory exists, and returns `409` while collection is running. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
 
 ### Download collected files
 

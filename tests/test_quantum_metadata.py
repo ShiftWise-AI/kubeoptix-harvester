@@ -87,6 +87,51 @@ class QuantumMetadataTests(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
 
     @patch.object(metadata.subprocess, "run")
+    @patch.object(metadata, "oc_items")
+    def test_unverified_fallback_keeps_report_incomplete(self, get, run):
+        get.side_effect = self.items
+        run.side_effect = [
+            subprocess.CompletedProcess([], 1, "", "verify error:num=18:self-signed certificate\n"),
+            subprocess.CompletedProcess([], 0, "", "Protocol version: TLSv1.3\n"
+                                        "Ciphersuite: TLS_AES_256_GCM_SHA384\n"),
+            subprocess.CompletedProcess([], 0, "OpenSSL test\n", ""),
+        ]
+        with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "true"}):
+            report, failed = metadata.collect("app", {}, True)
+
+        self.assertTrue(failed)
+        self.assertEqual(report["tls_probe_summary"]["status"], "incomplete")
+        self.assertEqual(report["tls_probe_summary"]["verified"], 0)
+        self.assertEqual(report["tls_probe_summary"]["failed"], 1)
+        self.assertEqual(report["routes"][0]["tls_observation"]
+                         ["unverified_observation"]["status"], "unverified")
+
+    @patch.object(metadata.subprocess, "run")
+    @patch.object(metadata, "oc_items")
+    def test_failed_handshake_retains_weak_certificate_metadata(self, get, run):
+        get.side_effect = self.items
+        run.side_effect = [
+            subprocess.CompletedProcess([], 1, "", "verify error:num=66:EE certificate key too weak\n"),
+            subprocess.CompletedProcess([], 0, "OpenSSL test\n", ""),
+        ]
+        certificate = metadata.enrich_certificate({
+            "namespace": "app", "resource": "secrets/web", "key": "tls.crt",
+            "certificate_index": 1, "public_key_algorithm": "RSA",
+            "public_key_details": "Public-Key: (1024 bit)",
+            "signature_algorithm": "sha256WithRSAEncryption",
+        })
+        certificates = {"status": "collected", "certificates": [certificate]}
+        with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "false"}):
+            report, failed = metadata.collect("app", {}, True, certificates=certificates)
+
+        self.assertTrue(failed)
+        self.assertEqual(report["routes"][0]["tls_observation"]["verification_error"],
+                         "EE certificate key too weak")
+        observed = report["certificate_evidence"]["certificates"][0]
+        self.assertEqual(observed["cryptographic_metadata"]["public_key_size"], 1024)
+        self.assertEqual(observed["legacy_assessment"]["classification"], "LEGACY_CRITICAL")
+
+    @patch.object(metadata.subprocess, "run")
     def test_successful_handshake_and_invalid_host(self, run):
         run.return_value = subprocess.CompletedProcess(
             [], 0, "", "Protocol version: TLSv1.3\nCiphersuite: TLS_AES_256_GCM_SHA384\n"
@@ -119,6 +164,38 @@ class QuantumMetadataTests(unittest.TestCase):
         observation = metadata.probe_tls("web.example.test")
         self.assertEqual(observation["verification_error"], "EE certificate key too weak")
         self.assertEqual(observation["failure_reason"], "EE certificate key too weak")
+
+    @patch.object(metadata.subprocess, "run")
+    def test_unverified_fallback_preserves_verification_failure(self, run):
+        run.side_effect = [
+            subprocess.CompletedProcess([], 1, "", "verify error:num=18:self-signed certificate\n"),
+            subprocess.CompletedProcess([], 0, "", "Protocol version: TLSv1.3\n"
+                                        "Ciphersuite: TLS_AES_256_GCM_SHA384\n"),
+        ]
+        with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "true"}):
+            observation = metadata.probe_tls("web.example.test")
+
+        self.assertEqual(observation["status"], "handshake_or_verification_failed")
+        self.assertEqual(observation["verification_error"], "self-signed certificate")
+        fallback = observation["unverified_observation"]
+        self.assertEqual(fallback["status"], "unverified")
+        self.assertEqual(fallback["protocol"], "TLSv1.3")
+        self.assertEqual(fallback["cipher"], "TLS_AES_256_GCM_SHA384")
+        self.assertIn("-verify_return_error", run.call_args_list[0].args[0])
+        self.assertNotIn("-verify_return_error", run.call_args_list[1].args[0])
+
+    @patch.object(metadata.subprocess, "run")
+    def test_unverified_fallback_is_not_used_for_connection_failure(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, "", "connect: Connection refused\n")
+        with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "true"}):
+            observation = metadata.probe_tls("web.example.test")
+        self.assertNotIn("unverified_observation", observation)
+        self.assertEqual(run.call_count, 1)
+
+    def test_invalid_unverified_setting_fails_explicitly(self):
+        with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "yes"}):
+            with self.assertRaisesRegex(ValueError, "must be true or false"):
+                metadata.probe_tls("web.example.test")
 
     def test_configured_tls_ca_must_exist(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -172,6 +249,48 @@ class QuantumMetadataTests(unittest.TestCase):
                 self.assertIn(observation["protocol"], ("TLSv1.2", "TLSv1.3"))
                 self.assertTrue(observation["cipher"])
                 self.assertTrue(observation["key_exchange"])
+
+    def test_real_weak_self_signed_tls_unverified_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            certificate = Path(directory) / "cert.pem"
+            key = Path(directory) / "key.pem"
+            subprocess.run(
+                ["openssl", "req", "-x509", "-newkey", "rsa:1024", "-nodes", "-days", "1",
+                 "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                 "-keyout", str(key), "-out", str(certificate)],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.set_ciphers("DEFAULT:@SECLEVEL=0")
+            context.load_cert_chain(certificate, key)
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(2)
+                listener.settimeout(10)
+
+                def serve():
+                    for _ in range(2):
+                        connection, _ = listener.accept()
+                        try:
+                            with connection, context.wrap_socket(connection, server_side=True):
+                                pass
+                        except ssl.SSLError:
+                            pass
+
+                server = threading.Thread(target=serve)
+                server.start()
+                try:
+                    with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "true"}, clear=True):
+                        observation = metadata.probe_tls("localhost", listener.getsockname()[1])
+                finally:
+                    server.join(timeout=12)
+                self.assertFalse(server.is_alive())
+                self.assertEqual(observation["status"], "handshake_or_verification_failed")
+                self.assertIn("key too weak", observation["verification_error"])
+                self.assertEqual(observation["unverified_observation"]["status"], "unverified")
+                self.assertIn("key too weak", observation["unverified_observation"]["verification_error"])
+                self.assertTrue(observation["unverified_observation"]["protocol"])
+                self.assertTrue(observation["unverified_observation"]["cipher"])
 
     def test_configured_ca_preserves_default_trust_store(self):
         with tempfile.TemporaryDirectory() as directory:

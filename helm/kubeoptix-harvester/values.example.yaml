@@ -67,6 +67,7 @@ podEnv:
   TZ: "America/Sao_Paulo"
 
 routeTLS:
+  allowUnverifiedProbe: true
   trustedCA:
     configMapName: ""
     key: "ca-bundle.crt"

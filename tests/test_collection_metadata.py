@@ -18,6 +18,45 @@ spec.loader.exec_module(metadata)
 
 
 class CollectionMetadataTests(unittest.TestCase):
+    def test_unavailable_previous_logs_remain_explicit_and_incomplete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            oc = root / "oc"
+            oc.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "args = sys.argv[1:]\n"
+                "if args and args[0] == 'logs':\n"
+                " print('Error from server (BadRequest): previous terminated container "
+                "\"web\" in pod \"web-0\" not found', file=sys.stderr)\n"
+                " sys.exit(1)\n"
+                "print('cluster-123')\n"
+            )
+            oc.chmod(0o700)
+            with patch.dict(os.environ, {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}):
+                result = metadata.run_collection(
+                    root / "output",
+                    [sys.executable, "-c",
+                     "import subprocess; subprocess.run(['oc', 'logs', 'web-0', "
+                     "'-n', 'app', '-c', 'web', '--previous'], capture_output=True)"],
+                )
+            manifest = json.loads(next(
+                (root / "output").glob("_collection-metadata/run-*/manifest.json")
+            ).read_text())
+            self.assertEqual(result, 0)
+            self.assertEqual(manifest["sources"][0]["status"], "not_available")
+            self.assertEqual(manifest["collection_status"], "incomplete")
+
+    def test_missing_current_logs_are_not_mislabeled_as_previous(self):
+        result = subprocess.CompletedProcess(
+            [], 1, b"", b'previous terminated container "web" in pod "web-0" not found'
+        )
+        self.assertEqual(metadata.source_status(result), "failed")
+        denied = subprocess.CompletedProcess(
+            [], 1, b"", b"Forbidden: previous terminated container web in pod web-0 not found"
+        )
+        self.assertEqual(metadata.source_status(denied, previous_logs=True), "not_authorized")
+
     def test_collection_manifest_tracks_current_files_sources_and_conflicts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

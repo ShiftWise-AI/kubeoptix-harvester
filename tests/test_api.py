@@ -57,6 +57,20 @@ class AssessmentDownloadTests(unittest.TestCase):
         api.collection_state["running"] = True
         self.assert_api_error(409, api.ASSESSMENT_COLLECTION_RUNNING)
 
+    def test_assessment_listing_rejects_running_collection(self):
+        api.ASSESSMENT_DIR.mkdir()
+        api.collection_state["running"] = True
+        with self.assertRaises(HTTPException) as context:
+            api.assessment_tree()
+        self.assertEqual(context.exception.status_code, 409)
+        self.assertEqual(context.exception.detail["code"], api.ASSESSMENT_COLLECTION_RUNNING)
+
+    def test_assessment_listing_after_collection(self):
+        api.ASSESSMENT_DIR.mkdir()
+        (api.ASSESSMENT_DIR / "report.json").write_text("{}")
+        self.assertEqual(api.assessment_tree()["children"],
+                         [{"name": "report.json", "type": "file"}])
+
     def test_download_rejects_missing_directory(self):
         self.assert_api_error(404, api.ASSESSMENT_NOT_FOUND)
 

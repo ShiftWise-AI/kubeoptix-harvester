@@ -40,11 +40,15 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def source_status(result, named_object=False):
+def source_status(result, named_object=False, previous_logs=False):
     if result.returncode:
         error = result.stderr.decode("utf-8", errors="replace")
         if re.search(r"\b(forbidden|unauthorized)\b", error, re.I):
             return "not_authorized"
+        if previous_logs and re.search(
+            r"previous terminated container .+ in pod .+ not found", error, re.I
+        ):
+            return "not_available"
         if named_object and re.search(r"\b(notfound|not found)\b", error, re.I):
             return "absent"
         if re.search(r"server (?:doesn't|does not) have a resource type", error, re.I):
@@ -71,7 +75,10 @@ def proxy():
     name = None
     if len(args) > 2 and args[0] == "get" and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", args[2]):
         name = args[2]
-    status = source_status(result, bool(name or (resource and "/" in resource)))
+    status = source_status(
+        result, bool(name or (resource and "/" in resource)),
+        bool(args and args[0] == "logs" and "--previous" in args),
+    )
     if status == "not_authorized":
         sys.stderr.buffer.write(b"Forbidden or Unauthorized\n")
     else:
@@ -294,7 +301,9 @@ def run_collection(root, command):
     expires = (datetime.fromisoformat(end.replace("Z", "+00:00")) + timedelta(hours=24))
     expires_at = expires.isoformat(timespec="microseconds").replace("+00:00", "Z")
     incomplete = result.returncode != 0 or any(
-        event["status"] in ("failed", "not_authorized") for event in events
+        event["status"] in ("failed", "not_authorized")
+        or (event["command"] == "oc logs" and event["status"] == "not_available")
+        for event in events
     )
     run_status = "failed" if result.returncode not in (0, 2) else (
         "incomplete" if incomplete else "collected"
