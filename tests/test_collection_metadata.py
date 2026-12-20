@@ -18,6 +18,82 @@ spec.loader.exec_module(metadata)
 
 
 class CollectionMetadataTests(unittest.TestCase):
+    def test_artifact_retention_keeps_only_vigent_manifest_and_current_run_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old_manifest = root / "_collection-metadata/run-old"
+            old_manifest.mkdir(parents=True)
+            (old_manifest / "manifest.json").write_text(
+                json.dumps({"run_id": "old", "artifacts": []})
+            )
+
+            current_manifest = root / "_collection-metadata/run-current"
+            current_manifest.mkdir(parents=True)
+            current_run = root / "app/resources/capacity/run-current"
+            current_run.mkdir(parents=True)
+            (current_run / "inventory.json").write_text("{}")
+            manifest_path = current_manifest / "manifest.json"
+            manifest_path.write_text(json.dumps({
+                "run_id": "current",
+                "artifacts": [{"path": "app/resources/capacity/run-current/inventory.json"}],
+            }))
+
+            result = metadata.apply_artifact_retention(
+                root,
+                manifest_path,
+                now=datetime(2026, 12, 20, tzinfo=metadata.timezone.utc),
+                hours=24,
+            )
+
+            self.assertFalse(old_manifest.exists())
+            self.assertTrue(manifest_path.exists())
+            self.assertTrue((current_run / "inventory.json").exists())
+            self.assertIn("_collection-metadata/run-old", result["deleted"])
+
+    def test_artifact_retention_removes_expired_snapshots_but_preserves_provenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest_dir = root / "_collection-metadata/run-current"
+            manifest_dir.mkdir(parents=True)
+            expired = root / "app/resources/storage/run-old"
+            expired.mkdir(parents=True)
+            (expired / "inventory.json").write_text("{}")
+            old_timestamp = datetime(2026, 12, 18, tzinfo=metadata.timezone.utc).timestamp()
+            os.utime(expired, (old_timestamp, old_timestamp))
+
+            current = root / "app/resources/storage/run-current"
+            current.mkdir(parents=True)
+            (current / "inventory.json").write_text("{}")
+            manifest_path = manifest_dir / "manifest.json"
+            manifest = {
+                "run_id": "current",
+                "sources": [
+                    {"status": "collected", "collection_end": "2026-12-20T00:00:00Z"}
+                ],
+                "artifacts": [{"path": "app/resources/storage/run-current/inventory.json",
+                               "collection_status": "collected", "source_event": 0}],
+            }
+            manifest_path.write_text(json.dumps(manifest))
+
+            result = metadata.apply_artifact_retention(
+                root,
+                manifest_path,
+                now=datetime(2026, 12, 20, 12, tzinfo=metadata.timezone.utc),
+                hours=24,
+            )
+
+            self.assertFalse(expired.exists())
+            self.assertTrue(current.exists())
+            preserved = json.loads(manifest_path.read_text())
+            self.assertEqual(preserved["sources"][0]["status"], "collected")
+            self.assertEqual(preserved["artifacts"][0]["collection_status"], "collected")
+            self.assertIn("app/resources/storage/run-old", result["deleted"])
+
+    def test_artifact_retention_rejects_invalid_hours(self):
+        with patch.dict(os.environ, {"HARVESTER_RETENTION_HOURS": "0"}):
+            with self.assertRaisesRegex(RuntimeError, "positive integer"):
+                metadata.retention_hours()
+
     def test_namespace_resource_scope_excludes_unconfirmed_kinds(self):
         source = (ROOT / "collectors/oc_collect_namespace.sh").read_text()
         excluded = (

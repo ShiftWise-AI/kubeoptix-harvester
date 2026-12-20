@@ -41,6 +41,8 @@ spec:
               value: {{ .Values.podEnv.KUBECONFIG | quote }}
             - name: TZ
               value: {{ .Values.podEnv.TZ | quote }}
+            - name: HARVESTER_RETENTION_HOURS
+              value: {{ .Values.podEnv.artifactRetentionHours | default 24 | quote }}
             {{- if $routeTLS.allowUnverifiedProbe }}
             - name: HARVESTER_TLS_ALLOW_UNVERIFIED
               value: "true"

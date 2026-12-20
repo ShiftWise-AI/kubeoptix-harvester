@@ -228,6 +228,26 @@ the current run participate. Standalone artifact collectors also create a
 manifest in their output directory. Concurrent collection against the same
 output directory is not supported.
 
+### Collection input retention
+
+The assessment input PVC retains the current collection manifest and the
+run-scoped artifacts referenced by that manifest. A collection completion
+removes prior `_collection-metadata/run-*` manifests; it does not rewrite or
+remove the current manifest, source journal entries, source states or artifact
+provenance.
+
+Expired run snapshots under `run-*` directories are removed after
+`HARVESTER_RETENTION_HOURS`, defaulting to 24 hours. The current manifest and
+every current run directory referenced by it are protected. Cleanup is applied
+only after the collection subprocess finishes; it runs before the success
+result is reported and fails the collection if persisted artifacts cannot be
+cleaned safely.
+
+No separate audit-history destination is configured. Historical manifests and
+snapshots are therefore retained only in the input PVC according to this
+policy, not copied elsewhere. Audit requirements should be handled by an
+external archive outside `/app/data/assessment`.
+
 ### Direct Collection
 
 Authenticate first and check the active identity:

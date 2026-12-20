@@ -10,11 +10,83 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from typing import Any
 import uuid
+
+
+DEFAULT_RETENTION_HOURS = 24
+
+
+def retention_hours():
+    value = os.environ.get("HARVESTER_RETENTION_HOURS", str(DEFAULT_RETENTION_HOURS))
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise RuntimeError(
+            f"HARVESTER_RETENTION_HOURS must be a positive integer: {value}"
+        )
+    return int(value)
+
+
+def apply_artifact_retention(root, protected_manifest, now=None, hours=None):
+    """Keep the current metadata manifest and remove only expired run snapshots."""
+    root = root.resolve()
+    if now is None:
+        now = datetime.now(timezone.utc)
+    if hours is None:
+        hours = retention_hours()
+    cutoff = now - timedelta(hours=hours)
+    deleted = []
+
+    protected_manifest = protected_manifest.resolve()
+    metadata_root = root / "_collection-metadata"
+    if metadata_root.is_dir():
+        for manifest_dir in sorted(metadata_root.glob("run-*")):
+            if (not manifest_dir.is_dir() or manifest_dir.is_symlink()
+                    or manifest_dir.resolve() == protected_manifest.parent):
+                continue
+            try:
+                manifest_dir.resolve().relative_to(metadata_root.resolve())
+            except ValueError:
+                continue
+            shutil.rmtree(manifest_dir)
+            deleted.append(str(manifest_dir.relative_to(root)))
+
+    protected_run_dirs = set()
+    try:
+        manifest = json.loads(protected_manifest.read_text(encoding="utf-8"))
+        for artifact in manifest.get("artifacts", []):
+            path = artifact.get("path")
+            if not isinstance(path, str):
+                continue
+            parts = Path(path).parts
+            for index, part in enumerate(parts):
+                if part.startswith("run-"):
+                    protected_run_dirs.add(root.joinpath(*parts[:index + 1]).resolve())
+                    break
+    except (OSError, json.JSONDecodeError, AttributeError) as exc:
+        raise RuntimeError(f"could not read current collection manifest: {exc}") from exc
+
+    for run_dir in sorted(root.rglob("run-*")):
+        if not run_dir.is_dir() or run_dir.is_symlink():
+            continue
+        try:
+            run_dir.resolve().relative_to(root)
+        except ValueError:
+            continue
+        if run_dir.resolve() in protected_run_dirs:
+            continue
+        if run_dir.resolve() == protected_manifest.parent:
+            continue
+        modified = datetime.fromtimestamp(run_dir.stat().st_mtime, tz=timezone.utc)
+        if modified < cutoff:
+            shutil.rmtree(run_dir)
+            deleted.append(str(run_dir.relative_to(root)))
+
+    return {"retention_hours": hours, "deleted": deleted,
+            "protected_manifest": str(protected_manifest.relative_to(root))}
 
 
 def timestamp():
@@ -397,6 +469,20 @@ def run_collection(root, command):
     (manifest_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    try:
+        retention = apply_artifact_retention(
+            root,
+            manifest_dir / "manifest.json",
+            now=datetime.fromisoformat(end.replace("Z", "+00:00")),
+        )
+        print(
+            "[INFO] Artifact retention: "
+            f"{len(retention['deleted'])} expired artifact(s) removed",
+            file=sys.stderr,
+            flush=True,
+        )
+    except (OSError, RuntimeError) as exc:
+        raise RuntimeError(f"artifact retention failed: {exc}") from exc
     print(f"[INFO] Collection metadata: {manifest_dir / 'manifest.json'}", file=sys.stderr, flush=True)
     return result.returncode
 
