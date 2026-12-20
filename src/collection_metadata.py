@@ -107,6 +107,132 @@ def files(root):
     }
 
 
+def artifact_inventory(root):
+    """Measure the regular files and bytes persisted under a collection root."""
+    root = root.resolve()
+    inventory = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        relative = str(path.relative_to(root))
+        inventory[relative] = path.stat().st_size
+    return inventory
+
+
+def artifact_category(relative_path):
+    parts = Path(relative_path).parts
+    if parts and parts[0] == "_collection-metadata":
+        return "collection_metadata"
+    if len(parts) > 1 and parts[0] == "_cluster":
+        return "cluster_inventory"
+    if len(parts) > 3 and parts[1] == "resources":
+        if "packagemanifests.packages.operators.coreos.com" in parts:
+            return "package_catalog"
+        if parts[2] in (
+            "capacity",
+            "storage",
+            "autoscaling",
+            "network-isolation",
+            "security-context",
+            "log-sampling",
+        ):
+            return "specialized_inventory"
+        if "events.events.k8s.io" in parts:
+            return "duplicate_events"
+    if len(parts) > 3 and parts[1] == "apps":
+        return "namespace_application"
+    if len(parts) > 2 and parts[1] == "resources":
+        if "controllerrevisions.apps" in parts:
+            return "excluded_scope"
+        if "ingresses.networking.k8s.io" in parts:
+            return "excluded_scope"
+        if "buildconfigs.build.openshift.io" in parts:
+            return "excluded_scope"
+        if "builds.build.openshift.io" in parts:
+            return "excluded_scope"
+        if "imagestreams.image.openshift.io" in parts:
+            return "excluded_scope"
+        if "imagestreamtags.image.openshift.io" in parts:
+            return "excluded_scope"
+        if "imagetags.image.openshift.io" in parts:
+            return "excluded_scope"
+        if "roles.authorization.openshift.io" in parts:
+            return "excluded_scope"
+        if "rolebindings.authorization.openshift.io" in parts:
+            return "excluded_scope"
+        if "packagemanifests.packages.operators.coreos.com" in parts:
+            return "package_catalog"
+        if "events.events.k8s.io" in parts:
+            return "duplicate_events"
+        if len(parts) > 3 and parts[1] == "resources":
+            return "namespace_resource"
+    if parts and parts[0] == "worknodes":
+        return "required_worknodes"
+    return "other"
+
+
+def measure_collection_reduction(before_root, after_root, required_paths=()):
+    """Compare two deterministic collection fixtures and protect required artifacts."""
+    before = artifact_inventory(before_root)
+    after = artifact_inventory(after_root)
+    before_paths = set(before)
+    after_paths = set(after)
+    removed = sorted(before_paths - after_paths)
+    added = sorted(after_paths - before_paths)
+    preserved = sorted(before_paths & after_paths)
+    required = tuple(required_paths)
+    lost_required = sorted(
+        path for path in required
+        if path not in after_paths
+    )
+    categories = {}
+    for path in sorted(before_paths | after_paths):
+        category = artifact_category(path)
+        totals = categories.setdefault(category, {
+            "before_files": 0,
+            "before_bytes": 0,
+            "after_files": 0,
+            "after_bytes": 0,
+            "removed_files": [],
+            "preserved_files": [],
+        })
+        if path in before:
+            totals["before_files"] += 1
+            totals["before_bytes"] += before[path]
+        if path in after:
+            totals["after_files"] += 1
+            totals["after_bytes"] += after[path]
+        if path in removed:
+            totals["removed_files"].append(path)
+        elif path in preserved:
+            totals["preserved_files"].append(path)
+    before_bytes = sum(before.values())
+    after_bytes = sum(after.values())
+    return {
+        "before": {"files": len(before), "bytes": before_bytes},
+        "after": {"files": len(after), "bytes": after_bytes},
+        "reduction": {
+            "files": len(before) - len(after),
+            "bytes": before_bytes - after_bytes,
+            "files_percent": (100.0 * (len(before) - len(after)) / len(before)
+                              if before else 0.0),
+            "bytes_percent": (100.0 * (before_bytes - after_bytes) / before_bytes
+                              if before_bytes else 0.0),
+        },
+        "removed": removed,
+        "added": added,
+        "preserved": preserved,
+        "deduplicated": sorted(
+            path for path in removed
+            if artifact_category(path) in ("duplicate_events", "namespace_resource")
+        ),
+        "required": list(required),
+        "lost_required": lost_required,
+        "required_preserved": not lost_required,
+        "categories": categories,
+    }
+
+
 def sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as stream:

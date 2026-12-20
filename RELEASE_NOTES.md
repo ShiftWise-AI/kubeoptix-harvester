@@ -19,6 +19,9 @@
 
 ### Changed
 
+- Added a deterministic collection-reduction fixture that compares file counts,
+  byte totals and category totals before and after scope, deduplication and
+  retention changes, while failing on lost required artifacts.
 - PackageManifest collection is restricted to manifests for operator packages
   installed in each namespace, derived from CSV and Subscription evidence.
 - Deduplicated identical `apps/` and `resources/` manifests in the producer,
