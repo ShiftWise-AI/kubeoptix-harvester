@@ -479,6 +479,25 @@ def merge_deduplication_reports(conflicts, removed):
     return [merged[key] for key in sorted(merged)]
 
 
+def tls_probe_failed(root, artifacts):
+    for artifact in artifacts:
+        path = artifact.get("path")
+        if not isinstance(path, str) or "/quantum-metadata/" not in path:
+            continue
+        evidence_path = root / path
+        try:
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        summary = evidence.get("tls_probe_summary")
+        if isinstance(summary, dict) and (
+            summary.get("status") == "incomplete"
+            or (isinstance(summary.get("failed"), int) and summary["failed"] > 0)
+        ):
+            return True
+    return False
+
+
 def collection_scope(command, artifacts):
     namespaces = []
     for flag in ("--namespaces", "--namespace", "-n"):
@@ -525,6 +544,9 @@ def classify_collection_status(
         reasons.append("exit_code_failed")
     elif exit_code == 2:
         reasons.append("exit_code_incomplete")
+    if scope.get("tls_probe_failed"):
+        if "tls_probe_failed" not in reasons:
+            reasons.append("tls_probe_failed")
 
     for event in events:
         status = event["status"]
@@ -646,6 +668,7 @@ def run_collection(root, command):
                                   else "unknown"),
         })
     scope = collection_scope(command, artifacts)
+    scope["tls_probe_failed"] = tls_probe_failed(root, artifacts)
     run_status, status_reasons = classify_collection_status(
         result.returncode,
         events,

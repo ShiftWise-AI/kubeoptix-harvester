@@ -74,10 +74,12 @@ class QuantumMetadataTests(unittest.TestCase):
             subprocess.CompletedProcess([], 1, "", "Verification error: certificate expired\n"),
             subprocess.CompletedProcess([], 0, "OpenSSL test\n", ""),
         ]
-        report, failed = metadata.collect("app", {}, True)
+        with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "false"}):
+            report, failed = metadata.collect("app", {}, True)
         self.assertTrue(failed)
         self.assertEqual(report["tls_probe_summary"], {
-            "status": "incomplete", "eligible": 1, "attempted": 1, "verified": 0, "failed": 1,
+            "status": "incomplete", "eligible": 1, "attempted": 1,
+            "verified": 0, "unverified": 0, "failed": 1,
         })
         self.assertEqual(report["routes"][0]["tls_observation"]["status"], "handshake_or_verification_failed")
         self.assertEqual(report["routes"][0]["tls_observation"]["verification_error"], "certificate expired")
@@ -88,7 +90,7 @@ class QuantumMetadataTests(unittest.TestCase):
 
     @patch.object(metadata.subprocess, "run")
     @patch.object(metadata, "oc_items")
-    def test_unverified_fallback_keeps_report_incomplete(self, get, run):
+    def test_unverified_fallback_collects_handshake_and_keeps_verification_error(self, get, run):
         get.side_effect = self.items
         run.side_effect = [
             subprocess.CompletedProcess([], 1, "", "verify error:num=18:self-signed certificate\n"),
@@ -99,12 +101,19 @@ class QuantumMetadataTests(unittest.TestCase):
         with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "true"}):
             report, failed = metadata.collect("app", {}, True)
 
-        self.assertTrue(failed)
-        self.assertEqual(report["tls_probe_summary"]["status"], "incomplete")
+        self.assertFalse(failed)
+        self.assertEqual(report["tls_probe_summary"], {
+            "status": "completed", "eligible": 1, "attempted": 1,
+            "verified": 0, "unverified": 1, "failed": 0,
+        })
+        observation = report["routes"][0]["tls_observation"]
+        self.assertEqual(observation["status"], "unverified")
+        self.assertEqual(observation["verification_error"], "self-signed certificate")
+        self.assertEqual(observation["failure_reason"], "self-signed certificate")
+        self.assertEqual(observation["protocol"], "TLSv1.3")
+        self.assertEqual(observation["cipher"], "TLS_AES_256_GCM_SHA384")
         self.assertEqual(report["tls_probe_summary"]["verified"], 0)
-        self.assertEqual(report["tls_probe_summary"]["failed"], 1)
-        self.assertEqual(report["routes"][0]["tls_observation"]
-                         ["unverified_observation"]["status"], "unverified")
+        self.assertEqual(observation["unverified_observation"]["status"], "unverified")
 
     @patch.object(metadata.subprocess, "run")
     @patch.object(metadata, "oc_items")
@@ -175,8 +184,10 @@ class QuantumMetadataTests(unittest.TestCase):
         with patch.dict(os.environ, {"HARVESTER_TLS_ALLOW_UNVERIFIED": "true"}):
             observation = metadata.probe_tls("web.example.test")
 
-        self.assertEqual(observation["status"], "handshake_or_verification_failed")
+        self.assertEqual(observation["status"], "unverified")
         self.assertEqual(observation["verification_error"], "self-signed certificate")
+        self.assertEqual(observation["protocol"], "TLSv1.3")
+        self.assertEqual(observation["cipher"], "TLS_AES_256_GCM_SHA384")
         fallback = observation["unverified_observation"]
         self.assertEqual(fallback["status"], "unverified")
         self.assertEqual(fallback["protocol"], "TLSv1.3")
@@ -285,7 +296,7 @@ class QuantumMetadataTests(unittest.TestCase):
                 finally:
                     server.join(timeout=12)
                 self.assertFalse(server.is_alive())
-                self.assertEqual(observation["status"], "handshake_or_verification_failed")
+                self.assertEqual(observation["status"], "unverified")
                 self.assertIn("key too weak", observation["verification_error"])
                 self.assertEqual(observation["unverified_observation"]["status"], "unverified")
                 self.assertIn("key too weak", observation["unverified_observation"]["verification_error"])
@@ -397,7 +408,7 @@ class QuantumMetadataTests(unittest.TestCase):
 
         report, _ = metadata.collect("app", {}, False, certificates=certificates)
         summary = report["readiness_summary"]
-        self.assertEqual(report["schema_version"], 3)
+        self.assertEqual(report["schema_version"], 4)
         self.assertEqual(summary["status"], "insufficient_metadata")
         self.assertEqual(summary["required_validation_coverage_percent"], 0.0)
         self.assertEqual(summary["required_validations"], ["clients", "servers", "tls_libraries", "pki"])
@@ -475,7 +486,7 @@ class QuantumMetadataTests(unittest.TestCase):
                 with redirect_stderr(warnings), patch.object(
                     sys, "argv", ["quantum_metadata.py", "-n", "app", "-o", directory, "--probe-routes"]
                 ):
-                    self.assertEqual(metadata.main(), 0)
+                    self.assertEqual(metadata.main(), 2)
             finally:
                 os.umask(previous_umask)
             self.assertIn("WARNING", warnings.getvalue())

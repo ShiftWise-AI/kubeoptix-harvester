@@ -833,17 +833,19 @@ main() {
   if [[ -n "$evidence_file" ]]; then
     quantum_args+=(--evidence-file "$evidence_file")
   fi
-  python3 "$quantum_script" "${quantum_args[@]}" \
-    || fail "TLS evidence collection failed with exit code $?"
+  local quantum_status=0
+  python3 "$quantum_script" "${quantum_args[@]}" || quantum_status=$?
+  [[ "$quantum_status" -eq 0 || "$quantum_status" -eq 2 ]] \
+    || fail "TLS evidence collection failed with exit code $quantum_status"
   emit_collection_progress 100
 
-  if [[ "$storage_status" -eq 2 || "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 ]]; then
-    log "Collection artifacts saved, but storage, autoscaling, network, security context, RBAC or log evidence is incomplete: $ns_dir"
+  if [[ "$storage_status" -eq 2 || "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 || "$quantum_status" -eq 2 ]]; then
+    log "Collection artifacts saved, but storage, autoscaling, network, security context, RBAC, log or TLS evidence is incomplete: $ns_dir"
   else
     log "Collection completed. Output in: $ns_dir/apps and $ns_dir/resources"
   fi
   finish_status_line
-  if [[ "$storage_status" -eq 2 || "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 ]]; then
+  if [[ "$storage_status" -eq 2 || "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 || "$quantum_status" -eq 2 ]]; then
     return 2
   fi
 }

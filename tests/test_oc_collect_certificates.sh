@@ -248,9 +248,13 @@ esac
 EOF
 chmod +x "$FIXTURE_DIR/bin/oc"
 
-bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
-  --namespaces "app-a app-b" > "$FIXTURE_DIR/integrated.log" 2> "$FIXTURE_DIR/integrated-errors" \
-  || fail "Failed TLS probes must not fail the collection"
+if bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" > "$FIXTURE_DIR/integrated.log" 2> "$FIXTURE_DIR/integrated-errors"; then
+  fail "Failed TLS probes must return incomplete status"
+else
+  integrated_status=$?
+  [[ "$integrated_status" -eq 2 ]] || fail "Failed TLS probes must return exit 2"
+fi
 grep -q 'WARNING: one or more TLS probes failed' "$FIXTURE_DIR/integrated-errors" \
   || fail "Missing TLS probe warning"
 for namespace in app-a app-b; do
@@ -377,7 +381,8 @@ rbac_count_before="$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventor
 NO_RESOURCE_QUOTA=1 COLLECTION_PROGRESS_START=0 COLLECTION_PROGRESS_END=100 \
   bash "$FIXTURE_DIR/collectors/oc_collect_namespace.sh" \
   -n app-c > "$FIXTURE_DIR/no-quota.log" 2> "$FIXTURE_DIR/no-quota-errors" \
-  || fail "Failed TLS probes must not fail namespace collection"
+  || [[ "$?" -eq 2 ]] \
+  || fail "Failed TLS probes must return exit 2 from namespace collection"
 no_quota="$(find "$FIXTURE_DIR/integrated/app-c/resources/capacity" \
   -path '*/run-*/inventory.json' -print -quit)"
 [[ -n "$no_quota" ]] || fail "Missing inventory when no quota is configured"
@@ -399,7 +404,8 @@ grep -q 'Evidence file not found' "$FIXTURE_DIR/errors" || fail "Missing evidenc
 printf '{"namespace":"app-b","evidence":[]}\n' > "$FIXTURE_DIR/evidence/app-b.json"
 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces "app-a app-b" --evidence-dir "$FIXTURE_DIR/evidence" > "$FIXTURE_DIR/log" \
-  || fail "Failed TLS probes must not fail collection with operator evidence"
+  || [[ "$?" -eq 2 ]] \
+  || fail "Failed TLS probes must return exit 2 with operator evidence"
 mapfile -t evidence_files < <(find "$FIXTURE_DIR/integrated/app-a/resources/quantum-metadata" -name evidence.json)
 jq -s -e 'any(.[]; any(.declared_evidence[]; .category == "pki" and .details.operation == "revocation"))' \
   "${evidence_files[@]}" >/dev/null || fail "Operator evidence was not passed through to the report"
