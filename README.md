@@ -221,12 +221,16 @@ source journal and scope.
 Unavailable previous-container logs are recorded as `not_available` and make
 the run incomplete; existing current-container logs remain available.
 
-When a resource appears under both `apps/` and `resources/`, the manifest
-selects `apps/` first and records both paths and checksums, including whether
-their contents differ. The files are not removed. Only artifacts changed in
-the current run participate. Standalone artifact collectors also create a
-manifest in their output directory. Concurrent collection against the same
-output directory is not supported.
+When a resource appears under both `apps/` and `resources/`, byte-identical
+copies are deduplicated in the producer and the `resources/` copy is removed;
+the manifest records the selected `apps/` path. Objects with the same nominal
+identity but different contents remain at both paths and are reported as
+conflicts instead of being deduplicated. Legacy
+`resources/events.events.k8s.io/` data is removed; `resources/events/` remains
+the canonical event source. Only artifacts changed in the current run
+participate. Standalone artifact collectors also create a manifest in their
+output directory. Concurrent collection against the same output directory is
+not supported.
 
 ### Collection input retention
 

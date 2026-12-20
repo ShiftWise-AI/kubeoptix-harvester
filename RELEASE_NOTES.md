@@ -19,6 +19,9 @@
 
 ### Changed
 
+- Deduplicated identical `apps/` and `resources/` manifests in the producer,
+  removed the legacy `events.events.k8s.io` representation, and retained
+  distinct same-name objects as conflicts in collection metadata.
 - Reduced namespace collection scope by excluding unconfirmed or redundant resource kinds, including BuildConfigs, Builds, ImageStreams, ImageStreamTags, ImageTags, OpenShift authorization roles and bindings, ControllerRevisions, Ingresses and the duplicate events API.
 - Documented the assessment artifact scope and the retained YAML, logs, certificates, quantum evidence, collection manifest and source-status data.
 - Collection removes Secret manifests and redacts PEM private keys from retained artifacts, including artifacts left by previous runs.

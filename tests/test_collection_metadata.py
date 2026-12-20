@@ -18,6 +18,41 @@ spec.loader.exec_module(metadata)
 
 
 class CollectionMetadataTests(unittest.TestCase):
+    def test_deduplicates_identical_app_resource_and_preserves_conflicts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            identical_app = root / "app/apps/demo/deployments/web.yaml"
+            identical_resource = root / "app/resources/deployments.apps/web.yaml"
+            identical_app.parent.mkdir(parents=True)
+            identical_resource.parent.mkdir(parents=True)
+            identical_app.write_text("kind: Deployment\nmetadata:\n  name: web\n")
+            identical_resource.write_text("kind: Deployment\nmetadata:\n  name: web\n")
+
+            distinct_app = root / "app/apps/demo/services/api.yaml"
+            distinct_resource = root / "app/resources/services/api.yaml"
+            distinct_app.parent.mkdir(parents=True)
+            distinct_resource.parent.mkdir(parents=True)
+            distinct_app.write_text("kind: Service\nmetadata:\n  name: api\nspec:\n  port: 80\n")
+            distinct_resource.write_text("kind: Service\nmetadata:\n  name: api\nspec:\n  port: 81\n")
+
+            legacy_events = root / "app/resources/events.events.k8s.io"
+            legacy_events.mkdir(parents=True)
+            (legacy_events / "sample.yaml").write_text("kind: Event\n")
+
+            report = metadata.deduplicate_collection_artifacts(root)
+
+            self.assertTrue(identical_app.exists())
+            self.assertFalse(identical_resource.exists())
+            self.assertTrue(distinct_app.exists())
+            self.assertTrue(distinct_resource.exists())
+            self.assertFalse(legacy_events.exists())
+            identical = next(item for item in report["objects"]
+                              if item["name"] == "web")
+            self.assertFalse(identical["conflict"])
+            self.assertIn(str(identical_resource.relative_to(root)),
+                          identical["removed"])
+            self.assertIn("app/resources/events.events.k8s.io", report["removed_events"][0])
+
     def test_artifact_retention_keeps_only_vigent_manifest_and_current_run_data(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -411,7 +446,6 @@ class CollectionMetadataTests(unittest.TestCase):
             manifest = json.loads(next(output.glob("_collection-metadata/run-*/manifest.json")).read_text())
             expected = {
                 "app/resources/packagemanifests.packages.operators.coreos.com/pkg.yaml",
-                "app/resources/deployments.apps/web.yaml",
                 "app/apps/demo/deployments/web.yaml",
                 "app/apps/demo/pod-logs/pod-a.log",
             }
@@ -421,9 +455,14 @@ class CollectionMetadataTests(unittest.TestCase):
                 source_event = manifest["sources"][artifact["source_event"]]
                 self.assertEqual(source_event["artifact_path"], path)
                 self.assertEqual(artifact["collection_status"], "collected")
-            self.assertNotEqual(
-                artifacts["app/apps/demo/deployments/web.yaml"]["source_event"],
-                artifacts["app/resources/deployments.apps/web.yaml"]["source_event"],
+            duplicate = next(
+                item for item in manifest["deduplication"]["objects"]
+                if item["name"] == "web"
+            )
+            self.assertFalse(duplicate["conflict"])
+            self.assertIn(
+                "app/resources/deployments.apps/web.yaml",
+                duplicate["removed"],
             )
 
 

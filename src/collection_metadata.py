@@ -277,6 +277,82 @@ def deduplication(artifacts):
     return conflicts
 
 
+def deduplicate_collection_artifacts(root):
+    """Remove producer copies that are redundant or non-canonical."""
+    root = root.resolve()
+    removed_events = []
+
+    for event_dir in sorted(root.glob("*/resources/events.events.k8s.io")):
+        try:
+            event_dir.resolve().relative_to(root)
+        except ValueError:
+            continue
+        if event_dir.is_symlink():
+            event_dir.unlink()
+        elif event_dir.is_dir():
+            shutil.rmtree(event_dir)
+        removed_events.append(str(event_dir.relative_to(root)))
+
+    grouped = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            rel = str(path.relative_to(root))
+            identity = artifact_identity(rel)
+        except ValueError:
+            continue
+        if identity:
+            key, origin = identity
+            grouped.setdefault(key, []).append((origin, path))
+
+    objects = []
+    for (namespace, kind, name), entries in sorted(grouped.items()):
+        app_entries = [(origin, path) for origin, path in entries if origin == "apps"]
+        resource_entries = [(origin, path) for origin, path in entries if origin == "resources"]
+        if not app_entries or not resource_entries:
+            continue
+
+        redundant = []
+        for _, resource_path in resource_entries:
+            resource_checksum = sha256(resource_path)
+            for _, app_path in app_entries:
+                if sha256(app_path) == resource_checksum:
+                    redundant.append((app_path, resource_path))
+                    break
+
+        for app_path, resource_path in redundant:
+            app_rel = str(app_path.relative_to(root))
+            resource_rel = str(resource_path.relative_to(root))
+            resource_path.unlink()
+            objects.append({
+                "namespace": namespace,
+                "resource": kind,
+                "name": name,
+                "selected": app_rel,
+                "origins": [
+                    {"path": app_rel, "sha256": sha256(app_path)},
+                    {"path": resource_rel, "sha256": sha256(app_path)},
+                ],
+                "conflict": False,
+                "removed": [resource_rel],
+            })
+
+    return {"removed_events": removed_events, "objects": objects}
+
+
+def merge_deduplication_reports(conflicts, removed):
+    merged = {}
+    for report in conflicts:
+        key = (report["namespace"], report["resource"], report["name"])
+        merged[key] = report
+    for report in removed:
+        key = (report["namespace"], report["resource"], report["name"])
+        if key not in merged:
+            merged[key] = report
+    return [merged[key] for key in sorted(merged)]
+
+
 def collection_scope(command, artifacts):
     namespaces = []
     for flag in ("--namespaces", "--namespace", "-n"):
@@ -406,6 +482,7 @@ def run_collection(root, command):
             ).items()}
 
     end = timestamp()
+    producer_deduplication = deduplicate_collection_artifacts(root)
     after = files(root)
     expires = (datetime.fromisoformat(end.replace("Z", "+00:00")) + timedelta(hours=24))
     expires_at = expires.isoformat(timespec="microseconds").replace("+00:00", "Z")
@@ -462,7 +539,11 @@ def run_collection(root, command):
         "sources": events, "artifacts": artifacts,
         "scope": scope,
         "deduplication": {"precedence": ["apps", "resources"],
-                          "objects": deduplication(artifacts)},
+                          "objects": merge_deduplication_reports(
+                              deduplication(artifacts),
+                              producer_deduplication["objects"],
+                          ),
+                          "removed_events": producer_deduplication["removed_events"]},
     }
     manifest_dir = root / "_collection-metadata" / ("run-" + run_id)
     manifest_dir.mkdir(parents=True)
