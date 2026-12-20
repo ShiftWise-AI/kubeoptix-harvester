@@ -43,6 +43,8 @@
 
 ### Fixed
 
+- Cluster-wide RBAC evidence is collected once for aggregated namespace runs,
+  while isolated namespace collection still collects it normally.
 - Collection manifests now derive the top-level collection status from the execution exit code, the journal for that run and the expected collection scope. They include sanitized status reasons, preventing unexplained `incomplete` states and stale journal data reuse.
 - SCC collection now accepts Roles and ClusterRoles with null rules as empty rule lists, preserving other grants instead of aborting collection.
 - RBAC collection reports bindings to missing roles as warnings instead of failing when all sources were read successfully; failed reads remain errors.

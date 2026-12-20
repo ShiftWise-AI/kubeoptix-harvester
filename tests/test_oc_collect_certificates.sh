@@ -298,8 +298,8 @@ for namespace in app-a app-b; do
   jq -e '.sccs.items[0].runAsUser.type == "MustRunAsRange"' \
     "$FIXTURE_DIR/integrated/$security_cluster" >/dev/null || fail "Missing SCC inventory"
 done
-[[ "$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)" == 2 ]] \
-  || fail "Missing cluster-wide RBAC inventories"
+[[ "$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)" == 1 ]] \
+  || fail "Aggregated namespace collection must produce one cluster-wide RBAC inventory"
 for namespace in app-a app-b; do
   capacity="$(find "$FIXTURE_DIR/integrated/$namespace/resources/capacity" \
     -path '*/run-*/inventory.json' -print -quit)"
@@ -377,6 +377,7 @@ for namespace in app-g app-h; do
     "$FIXTURE_DIR/integrated/$security_cluster" >/dev/null || fail "Denied SCC must not be empty"
 done
 
+rbac_count_before="$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)"
 NO_RESOURCE_QUOTA=1 COLLECTION_PROGRESS_START=0 COLLECTION_PROGRESS_END=100 \
   bash "$FIXTURE_DIR/collectors/oc_collect_namespace.sh" \
   -n app-c > "$FIXTURE_DIR/no-quota.log" 2> "$FIXTURE_DIR/no-quota-errors" \
@@ -387,6 +388,9 @@ no_quota="$(find "$FIXTURE_DIR/integrated/app-c/resources/capacity" \
 [[ -n "$no_quota" ]] || fail "Missing inventory when no quota is configured"
 jq -e '.resource_quotas == {status: "not_configured", items: []}' "$no_quota" \
   >/dev/null || fail "Missing quota must be explicitly reported"
+rbac_count="$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)"
+[[ "$rbac_count" -eq "$((rbac_count_before + 1))" ]] \
+  || fail "Isolated namespace collection must add cluster-wide RBAC evidence (before=$rbac_count_before, after=$rbac_count)"
 
 mkdir "$FIXTURE_DIR/evidence"
 printf '%s\n' '{"namespace":"app-a","evidence":[{"category":"pki","subject":"issuer","status":"passed","source":"operator","observed_at":"2026-01-02T03:04:05Z","details":{"operation":"revocation"},"references":[]}]}' \

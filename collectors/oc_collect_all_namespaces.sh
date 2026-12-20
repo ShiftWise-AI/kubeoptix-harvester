@@ -97,6 +97,9 @@ for index in "${!NAMESPACE_LIST[@]}"; do
   if [[ -n "$EVIDENCE_DIR" ]]; then
     collect_args+=(--evidence-file "$EVIDENCE_DIR/$ns.json")
   fi
+  if (( index > 0 )); then
+    collect_args+=(--skip-rbac)
+  fi
   if COLLECTION_PROGRESS_START="$progress_start" \
     COLLECTION_PROGRESS_END="$progress_end" \
     bash "$COLLECT_SCRIPT" "${collect_args[@]}"; then
