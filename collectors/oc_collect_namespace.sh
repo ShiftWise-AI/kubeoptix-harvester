@@ -10,7 +10,7 @@ usage() {
   cat <<'EOF'
 Usage:
   oc_collect_namespace.sh -n <namespace> [-o <output_dir>] [--tail-lines <N>]
-    [--evidence-file <json>]
+    [--evidence-file <json>] [--skip-rbac]
 
 Description:
   Collects only the artifacts below from an OpenShift namespace, grouping them by
@@ -49,6 +49,10 @@ Description:
     - <namespace>/resources/security-context/run-<unique-id>/inventory.json
     - _cluster/security-context/run-<unique-id>/inventory.json
     - _cluster/rbac/run-<unique-id>/inventory.json
+
+  The cluster-wide RBAC inventory is collected unless --skip-rbac is supplied.
+  Aggregated namespace collections use --skip-rbac for namespaces after the
+  first namespace, since the inventory is cluster-wide.
 
 Requirements:
   - oc installed
@@ -671,6 +675,7 @@ main() {
   local requested_output_dir=""
   local tail_lines="300"
   local evidence_file=""
+  local skip_rbac=false
   local fixed_output_dir="/app/data/assessment"
   local script_dir
   script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -704,6 +709,10 @@ main() {
         evidence_file="${2:-}"
         [[ -n "$evidence_file" && -f "$evidence_file" ]] || fail "$1 requires an existing file"
         shift 2
+        ;;
+      --skip-rbac)
+        skip_rbac=true
+        shift
         ;;
       -h|--help)
         usage
@@ -801,9 +810,13 @@ main() {
   log "Step 9/11: collecting cluster-wide RBAC evidence"
   finish_status_line
   local rbac_status=0
-  python3 "$rbac_script" -o "$output_dir" || rbac_status=$?
-  [[ "$rbac_status" -eq 0 || "$rbac_status" -eq 2 ]] \
-    || fail "RBAC collection failed with exit code $rbac_status"
+  if [[ "$skip_rbac" == true ]]; then
+    log "Step 9/11: cluster-wide RBAC evidence already collected"
+  else
+    python3 "$rbac_script" -o "$output_dir" || rbac_status=$?
+    [[ "$rbac_status" -eq 0 || "$rbac_status" -eq 2 ]] \
+      || fail "RBAC collection failed with exit code $rbac_status"
+  fi
 
   log "Step 10/11: collecting certificate metadata"
   finish_status_line
