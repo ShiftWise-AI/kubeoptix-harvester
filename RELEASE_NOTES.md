@@ -19,6 +19,8 @@
 
 ### Changed
 
+- PackageManifest collection is restricted to manifests for operator packages
+  installed in each namespace, derived from CSV and Subscription evidence.
 - Deduplicated identical `apps/` and `resources/` manifests in the producer,
   removed the legacy `events.events.k8s.io` representation, and retained
   distinct same-name objects as conflicts in collection metadata.

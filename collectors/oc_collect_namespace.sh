@@ -421,6 +421,112 @@ resolve_app_name_for_resource() {
   printf '%s' "$(sanitize_name "$app_name")"
 }
 
+collect_installed_operator_packagemanifests() {
+  local namespace="$1"
+  local ns_dir="$2"
+  local resource_dir="$ns_dir/resources/packagemanifests.packages.operators.coreos.com"
+  local csv_json=""
+  local subscriptions_json=""
+
+  csv_json="$(oc get clusterserviceversions.operators.coreos.com -n "$namespace" -o json 2>/dev/null)" \
+    || csv_json='{"items":[]}'
+  subscriptions_json="$(oc get subscriptions.operators.coreos.com -n "$namespace" -o json 2>/dev/null)" \
+    || subscriptions_json='{"items":[]}'
+
+  mapfile -t needed_stems < <(python3 - "$csv_json" "$subscriptions_json" <<'PY'
+import json
+import re
+import sys
+
+
+def items(payload):
+    if not isinstance(payload, dict):
+        return []
+    values = payload.get("items")
+    return values if isinstance(values, list) else []
+
+
+def csv_stem(name):
+    if not isinstance(name, str):
+        return ""
+    match = re.match(r"^(.+)\.v\d", name)
+    if match:
+        return match.group(1)
+    match = re.match(r"^(.+)\.(?:\d+)\.", name)
+    if match:
+        return match.group(1)
+    return name
+
+
+stems = set()
+try:
+    csv_payload = json.loads(sys.argv[1])
+except (json.JSONDecodeError, TypeError):
+    csv_payload = {}
+
+try:
+    subscriptions_payload = json.loads(sys.argv[2])
+except (json.JSONDecodeError, TypeError):
+    subscriptions_payload = {}
+
+for csv in items(csv_payload):
+    if not isinstance(csv, dict):
+        continue
+    metadata = csv.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    spec = csv.get("spec")
+    spec = spec if isinstance(spec, dict) else {}
+
+    for key in ("packageName", "package"):
+        value = spec.get(key)
+        if isinstance(value, str) and value:
+            stems.add(value)
+
+    name = metadata.get("name")
+    stem = csv_stem(name)
+    if stem:
+        stems.add(stem)
+
+    labels = metadata.get("labels")
+    if isinstance(labels, dict):
+        for key in labels:
+            if not isinstance(key, str) or not key.startswith("operators.coreos.com/"):
+                continue
+            suffix = key[len("operators.coreos.com/"): ]
+            if "." in suffix:
+                stems.add(suffix.rsplit(".", 1)[0])
+            else:
+                stems.add(suffix)
+
+for subscription in items(subscriptions_payload):
+    if not isinstance(subscription, dict):
+        continue
+    spec = subscription.get("spec")
+    spec = spec if isinstance(spec, dict) else {}
+    package = spec.get("name")
+    if isinstance(package, str) and package:
+        stems.add(package)
+
+for stem in sorted(stems):
+    if stem:
+        print(stem)
+PY
+  )
+
+  local stem
+  local safe_stem
+  local out_file
+  for stem in "${needed_stems[@]}"; do
+    [[ -n "$stem" ]] || continue
+    safe_stem="$(sanitize_name "$stem")"
+    out_file="$resource_dir/${safe_stem}.yaml"
+    mkdir -p "$resource_dir"
+    HARVESTER_ARTIFACT_PATH="$out_file" \
+      oc get "packagemanifest.packages.operators.coreos.com/$stem" -n "$namespace" -o yaml \
+      >"$out_file" 2>/dev/null || rm -f -- "$out_file"
+  done
+}
+
 # Collect core resource manifests and persist them under the namespace/application layout.
 collect_resource_kind_items() {
   local namespace="$1"
@@ -490,6 +596,12 @@ collect_additional_namespace_resources() {
         continue
         ;;
     esac
+    if [[ "$resource_kind" == "packagemanifests.packages.operators.coreos.com" ]]; then
+      collect_installed_operator_packagemanifests "$namespace" "$ns_dir"
+      show_progress "Collecting namespace resources" "$((index + 1))" "$total_kinds"
+      emit_collection_progress "$(( (index + 1) * 30 / total_kinds ))"
+      continue
+    fi
     safe_resource_kind="$(sanitize_name "$resource_kind")"
     log "Collecting additional resource kind: $resource_kind"
     resource_dir="$ns_dir/resources/$safe_resource_kind"
