@@ -475,7 +475,7 @@ class QuantumMetadataTests(unittest.TestCase):
                 with redirect_stderr(warnings), patch.object(
                     sys, "argv", ["quantum_metadata.py", "-n", "app", "-o", directory, "--probe-routes"]
                 ):
-                    self.assertEqual(metadata.main(), 0)
+                    self.assertEqual(metadata.main(), 2)
             finally:
                 os.umask(previous_umask)
             self.assertIn("WARNING", warnings.getvalue())

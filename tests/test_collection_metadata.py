@@ -298,6 +298,10 @@ class CollectionMetadataTests(unittest.TestCase):
         status, reasons = metadata.classify_collection_status(0, normal_events, missing_scope)
         self.assertEqual(status, "incomplete")
         self.assertIn("missing_expected_artifacts", reasons)
+        tls_scope = {"expected_artifacts": [], "tls_probe_failed": True}
+        status, reasons = metadata.classify_collection_status(0, normal_events, tls_scope)
+        self.assertEqual(status, "incomplete")
+        self.assertIn("tls_probe_failed", reasons)
 
     def test_unavailable_previous_logs_remain_explicit_and_incomplete(self):
         with tempfile.TemporaryDirectory() as directory:
