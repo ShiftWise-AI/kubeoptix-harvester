@@ -247,6 +247,12 @@ only after the collection subprocess finishes; it runs before the success
 result is reported and fails the collection if persisted artifacts cannot be
 cleaned safely.
 
+The reduction validation uses a fixed before/after fixture and the same
+producer deduplication and retention functions used by collection. It compares
+file counts, bytes and totals by category, identifies removed and preserved
+paths, and fails if any required artifact is lost or the fixture does not
+actually shrink.
+
 No separate audit-history destination is configured. Historical manifests and
 snapshots are therefore retained only in the input PVC according to this
 policy, not copied elsewhere. Audit requirements should be handled by an

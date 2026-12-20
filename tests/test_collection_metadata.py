@@ -4,6 +4,7 @@ import json
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,120 @@ spec.loader.exec_module(metadata)
 
 
 class CollectionMetadataTests(unittest.TestCase):
+    def test_collection_reduction_fixture_preserves_required_and_deduplicates_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            before = Path(directory) / "before"
+            after = Path(directory) / "after"
+
+            def write_fixture(root):
+                files = {
+                    "app/apps/demo/deployments/web.yaml":
+                        "kind: Deployment\nmetadata:\n  name: web\n",
+                    "app/resources/deployments.apps/web.yaml":
+                        "kind: Deployment\nmetadata:\n  name: web\n",
+                    "app/resources/events.events.k8s.io/old.yaml":
+                        "kind: Event\nmetadata:\n  name: old\n",
+                    "app/resources/events/events.yaml":
+                        "kind: Event\nmetadata:\n  name: old\n",
+                    "app/resources/controllerrevisions.apps/controller.yaml":
+                        "kind: ControllerRevision\n",
+                    "app/resources/ingresses.networking.k8s.io/legacy.yaml":
+                        "kind: Ingress\n",
+                    "app/resources/packagemanifests.packages.operators.coreos.com/catalog-one.yaml":
+                        "kind: PackageManifest\nmetadata:\n  name: catalog-one\n",
+                    "app/resources/packagemanifests.packages.operators.coreos.com/needed.yaml":
+                        "kind: PackageManifest\nmetadata:\n  name: needed\n",
+                    "app/resources/capacity/run-current/inventory.json":
+                        '{"required_inventory": false}\n',
+                    "_cluster/rbac/run-current/inventory.json":
+                        '{"cluster_rbac": true}\n',
+                    "worknodes/worker-1.yaml":
+                        "kind: Node\nmetadata:\n  name: worker-1\n",
+                    "app/resources/certificates/run-current/server.txt":
+                        "subject=CN=worker-1\n",
+                    "app/resources/quantum-metadata/run-current/evidence.json":
+                        '{"evidence": "preserved"}\n',
+                    "_collection-metadata/run-old/manifest.json":
+                        '{"run_id": "old", "artifacts": []}\n',
+                    "_collection-metadata/run-current/manifest.json":
+                        '{"run_id": "current", "artifacts": []}\n',
+                }
+                for relative, content in files.items():
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(content, encoding="utf-8")
+
+            write_fixture(before)
+            write_fixture(after)
+
+            deduplication_report = metadata.deduplicate_collection_artifacts(after)
+
+            for relative in (
+                "app/resources/controllerrevisions.apps",
+                "app/resources/ingresses.networking.k8s.io",
+                "app/resources/packagemanifests.packages.operators.coreos.com/catalog-one.yaml",
+                "app/resources/capacity/run-current",
+                "_cluster/rbac/run-current",
+                "_collection-metadata/run-old",
+            ):
+                target = after / relative
+                if target.is_symlink():
+                    target.unlink()
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                elif target.exists():
+                    target.unlink()
+
+            required = (
+                "worknodes/worker-1.yaml",
+                "app/resources/certificates/run-current/server.txt",
+                "app/resources/quantum-metadata/run-current/evidence.json",
+                "app/apps/demo/deployments/web.yaml",
+                "_collection-metadata/run-current/manifest.json",
+            )
+            report = metadata.measure_collection_reduction(before, after, required)
+
+            self.assertTrue(report["required_preserved"])
+            self.assertEqual(report["lost_required"], [])
+            self.assertEqual(report["before"]["files"], 15)
+            self.assertEqual(report["after"]["files"], 7)
+            self.assertEqual(report["reduction"]["files"], 8)
+            self.assertGreater(report["reduction"]["files"], 0)
+            self.assertGreater(report["reduction"]["bytes"], 0)
+            self.assertIn(
+                "app/resources/deployments.apps/web.yaml",
+                report["deduplicated"],
+            )
+            self.assertIn(
+                "app/resources/events.events.k8s.io/old.yaml",
+                report["deduplicated"],
+            )
+            self.assertIn(
+                "app/resources/controllerrevisions.apps/controller.yaml",
+                report["removed"],
+            )
+            self.assertIn(
+                "app/resources/packagemanifests.packages.operators.coreos.com/catalog-one.yaml",
+                report["removed"],
+            )
+            self.assertIn(
+                "_collection-metadata/run-old/manifest.json",
+                report["removed"],
+            )
+            for category in (
+                "duplicate_events",
+                "excluded_scope",
+                "package_catalog",
+                "specialized_inventory",
+                "cluster_inventory",
+                "collection_metadata",
+            ):
+                self.assertIn(category, report["categories"])
+            self.assertTrue(deduplication_report["removed_events"])
+            self.assertFalse(
+                (after / "app/resources/deployments.apps/web.yaml").exists()
+            )
+
     def test_deduplicates_identical_app_resource_and_preserves_conflicts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
