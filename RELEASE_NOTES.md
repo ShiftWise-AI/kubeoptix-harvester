@@ -4,6 +4,9 @@
 
 ### Added
 
+- Added retention for collection manifests and run-scoped snapshots: the current
+  manifest and provenance remain protected, older manifests are removed, and
+  snapshots expire after a configurable 24-hour default.
 - Added per-namespace capacity inventories for ResourceQuota spec/status usage and limits, LimitRange defaults, and effective container resource values observed in admitted Pods.
 - Added per-namespace storage inventories correlating PVC/PV state, access modes, StorageClass, CSI attachments and topology, plus sanitized snapshot and backup/recovery metadata. Runtime usage and performance metrics are explicitly marked unavailable.
 - Inventories explicitly report missing quotas and LimitRanges and retain collection timestamps, source resources, resource versions, and creation timestamps.
