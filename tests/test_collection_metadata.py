@@ -18,6 +18,25 @@ spec.loader.exec_module(metadata)
 
 
 class CollectionMetadataTests(unittest.TestCase):
+    def test_namespace_resource_scope_excludes_unconfirmed_kinds(self):
+        source = (ROOT / "collectors/oc_collect_namespace.sh").read_text()
+        excluded = (
+            "controllerrevisions.apps",
+            "ingresses.networking.k8s.io",
+            "buildconfigs.build.openshift.io",
+            "builds.build.openshift.io",
+            "imagestreams.image.openshift.io",
+            "imagestreamtags.image.openshift.io",
+            "imagetags.image.openshift.io",
+            "roles.authorization.openshift.io",
+            "rolebindings.authorization.openshift.io",
+            "events.events.k8s.io",
+        )
+        for kind in excluded:
+            self.assertNotIn(kind, source)
+        self.assertIn("rolebindings.rbac.authorization.k8s.io", source)
+        self.assertIn("events", source)
+
     def test_collection_status_is_derived_from_exit_sources_and_scope(self):
         normal_scope = {"expected_artifacts": []}
         normal_events = [

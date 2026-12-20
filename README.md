@@ -161,6 +161,31 @@ Cleanup runs before collection to remove sensitive artifacts left by earlier run
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
+### Artifact scope policy
+
+The assessment input keeps the YAML manifests and pod logs consumed by the
+scanner, worker-node YAML, certificate evidence, quantum evidence, the current
+collection manifest, and explicit source statuses.
+
+The following namespace resource kinds are not collected because no current
+consumer or declared requirement has been confirmed:
+
+- `controllerrevisions.apps`
+- `ingresses.networking.k8s.io`
+- `buildconfigs.build.openshift.io`
+- `builds.build.openshift.io`
+- `imagestreams.image.openshift.io`
+- `imagestreamtags.image.openshift.io`
+- `imagetags.image.openshift.io`
+- `roles.authorization.openshift.io`
+- `rolebindings.authorization.openshift.io`
+
+`events.events.k8s.io` is excluded as a duplicate representation because
+`resources/events/` remains the canonical event source. Cluster and namespace
+specialized inventory files, package manifests, duplicate apps/resources
+representations, and old collection manifests are tracked by separate
+retention/deduplication work items before removal.
+
 ### Collection metadata
 
 `run-ocp.sh` writes `_collection-metadata/run-<id>/manifest.json` after

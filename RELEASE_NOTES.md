@@ -16,6 +16,8 @@
 
 ### Changed
 
+- Reduced namespace collection scope by excluding unconfirmed or redundant resource kinds, including BuildConfigs, Builds, ImageStreams, ImageStreamTags, ImageTags, OpenShift authorization roles and bindings, ControllerRevisions, Ingresses and the duplicate events API.
+- Documented the assessment artifact scope and the retained YAML, logs, certificates, quantum evidence, collection manifest and source-status data.
 - Collection removes Secret manifests and redacts PEM private keys from retained artifacts, including artifacts left by previous runs.
 - TLS probe failures are recorded in the evidence and return a nonzero collection status.
 - Incomplete network isolation collection retains partial evidence and returns a nonzero status. The Helm chart grants list access to supported optional network policy APIs.
