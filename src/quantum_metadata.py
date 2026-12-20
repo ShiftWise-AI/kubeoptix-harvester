@@ -450,7 +450,12 @@ def probe_tls(host, port=443):
     observation = _probe_tls(host, port, verify=True)
     if (allow_unverified and observation["status"] == "handshake_or_verification_failed"
             and observation["verification_error"]):
-        observation["unverified_observation"] = _probe_tls(host, port, verify=False)
+        unverified_observation = _probe_tls(host, port, verify=False)
+        observation["unverified_observation"] = unverified_observation
+        if unverified_observation["status"] == "unverified":
+            observation["status"] = "unverified"
+            for field in ("protocol", "cipher", "key_exchange"):
+                observation[field] = unverified_observation[field]
     return observation
 
 
@@ -510,9 +515,13 @@ def collect(namespace, declarations, active, evidence=None, certificates=None):
         for route, evidence in zip(routes, route_evidence):
             if (route.get("spec") or {}).get("tls"):
                 evidence["tls_observation"] = probe_tls(evidence["host"])
-                probe_failed |= evidence["tls_observation"]["status"] != "verified"
+                probe_failed |= evidence["tls_observation"]["status"] not in (
+                    "verified", "unverified",
+                )
     observations = [route["tls_observation"] for route in route_evidence if route["tls_observation"] is not None]
     verified = sum(observation["status"] == "verified" for observation in observations)
+    unverified = sum(observation["status"] == "unverified" for observation in observations)
+    failed = len(observations) - verified - unverified
     if not active:
         probe_status = "disabled"
     elif not observations:
@@ -527,7 +536,7 @@ def collect(namespace, declarations, active, evidence=None, certificates=None):
             ["openssl", "version"], check=True, capture_output=True, text=True,
         ).stdout.strip()
     return {
-        "schema_version": 3,
+        "schema_version": 4,
         "namespace": namespace,
         "collected_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "tls_probe_enabled": active,
@@ -536,7 +545,8 @@ def collect(namespace, declarations, active, evidence=None, certificates=None):
             "eligible": sum(bool((route.get("spec") or {}).get("tls")) for route in routes),
             "attempted": sum(observation["status"] != "invalid_host" for observation in observations),
             "verified": verified,
-            "failed": len(observations) - verified,
+            "unverified": unverified,
+            "failed": failed,
         },
         "tls_client": openssl_version,
         "certificate_evidence": certificates if certificates is not None else {

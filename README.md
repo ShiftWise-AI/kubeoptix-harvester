@@ -536,11 +536,14 @@ replaced at its source.
 The example Helm values enable `routeTLS.allowUnverifiedProbe=true` for test
 environments, adding a second
 handshake after certificate verification fails. Standalone collectors can set
-`HARVESTER_TLS_ALLOW_UNVERIFIED=true`. The original verified result and
-incomplete summary are preserved; the additional result is recorded under
-`tls_observation.unverified_observation` and a successful handshake has status
-`unverified`. It does not authenticate the endpoint and may reach a different
-backend. Verification errors such as a weak certificate key remain visible.
+`HARVESTER_TLS_ALLOW_UNVERIFIED=true`. The certificate verification error is
+preserved. If the fallback handshake succeeds, its negotiated protocol, cipher,
+and key exchange are recorded on `tls_observation` with status `unverified`;
+detailed fallback output remains under
+`tls_observation.unverified_observation`. This is a collected observation, not
+an authenticated endpoint; it may reach a different backend. Verification
+errors such as a weak certificate key remain visible and are counted separately
+from failed probes in `tls_probe_summary`.
 Collected certificate metadata also reports public-key size and legacy findings
 when available; private keys are not retained. This mode does not lower
 OpenSSL's security level, so some weak configurations may still prevent a
@@ -553,14 +556,18 @@ available certificates independently of the Route observation. A connection
 failure alone does not establish that a certificate is weak, and certificates
 cannot be attributed to a Route without supporting association evidence.
 
-The versioned JSON (`schema_version: 3`) includes `namespace`, `collected_at`,
+The versioned JSON (`schema_version: 4`) includes `namespace`, `collected_at`,
 `routes`, `pods`, `certificate_evidence`, `tls_client`, `tls_probe_summary`,
 `declared_evidence`, and `declared_evidence_coverage`. A summary status of
-`completed` means only that the attempted handshakes verified; it does not
-mean quantum readiness. `no_tls_routes` and `disabled` are distinct from
-completed probes. The main namespace collector populates certificate evidence
-from its own run; standalone collection reports it as `not_collected` unless
-given `--certificates-run <run-directory>`.
+`completed` means each attempted handshake completed, either with certificate
+verification (`verified`) or via the explicitly enabled unverified fallback
+(`unverified`); it does not mean quantum readiness. `failed` counts handshakes
+that could not be collected, while `unverified` keeps certificate validation
+findings visible without treating a successful handshake as a collection failure.
+`no_tls_routes` and `disabled` are distinct from completed probes. The main
+namespace collector populates certificate evidence from its own run; standalone
+collection reports it as `not_collected` unless given
+`--certificates-run <run-directory>`.
 
 The `readiness_summary` reports coverage for four required validation
 categories: `clients`, `servers`, `tls_libraries`, and `pki`. Its percentage

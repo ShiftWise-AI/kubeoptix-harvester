@@ -303,6 +303,27 @@ class CollectionMetadataTests(unittest.TestCase):
         self.assertEqual(status, "incomplete")
         self.assertIn("tls_probe_failed", reasons)
 
+    def test_unverified_tls_handshake_is_not_a_probe_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence_path = root / "app/resources/quantum-metadata/run-current/evidence.json"
+            evidence_path.parent.mkdir(parents=True)
+            evidence_path.write_text(json.dumps({
+                "tls_probe_summary": {
+                    "status": "completed", "verified": 0, "unverified": 1, "failed": 0,
+                },
+            }), encoding="utf-8")
+            artifacts = [{"path": str(evidence_path.relative_to(root))}]
+
+            self.assertFalse(metadata.tls_probe_failed(root, artifacts))
+
+            evidence_path.write_text(json.dumps({
+                "tls_probe_summary": {
+                    "status": "incomplete", "verified": 0, "unverified": 0, "failed": 1,
+                },
+            }), encoding="utf-8")
+            self.assertTrue(metadata.tls_probe_failed(root, artifacts))
+
     def test_unavailable_previous_logs_remain_explicit_and_incomplete(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
