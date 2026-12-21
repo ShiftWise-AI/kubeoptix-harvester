@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -204,6 +207,10 @@ PY
     show_progress "Scanning files" "$((index + 1))" "$total_files"
   done
   clear_progress_line
+
+  if [[ "$dry_run" != "true" ]]; then
+    python3 "$ROOT_DIR/src/anonymization.py" "$target_dir"
+  fi
 
   finish_status_line
   if [[ "$dry_run" == "true" ]]; then

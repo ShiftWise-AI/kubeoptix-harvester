@@ -4,6 +4,10 @@
 
 ### Added
 
+- Added provider-key and representative credential fixtures for artifact
+  sanitization in ConfigMaps, YAML files and pod logs. The test coverage
+  documents regex-based blind spots and keeps collection independent of
+  external inference providers.
 - Added retention for collection manifests and run-scoped snapshots: the current
   manifest and provenance remain protected, older manifests are removed, and
   snapshots expire after a configurable 24-hour default.

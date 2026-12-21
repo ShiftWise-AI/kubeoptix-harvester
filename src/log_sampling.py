@@ -35,6 +35,11 @@ SECRET_PATTERNS = (
                 r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(://[^/\s:@]+:)[^@\s/]+@"), r"\1[REDACTED]@"),
     (re.compile(r"\b(?:sha256~|ghp_|gho_|xox[bap]-|AKIA)[A-Za-z0-9_-]{8,}"), "[REDACTED]"),
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|"
+                r"AIza[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+                r"glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
+                r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}|"
+                r"(?:AKIA|ASIA)[A-Z0-9]{16})\b"), "[REDACTED]"),
 )
 MAX_EVENTS = 5
 MAX_STACK_LINES = 15
