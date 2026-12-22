@@ -9,6 +9,15 @@ from pathlib import Path
 
 # Patterns for sensitive information
 PATTERNS = {
+    "PROVIDER_API_KEY": re.compile(
+        r"\b(?:sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|"
+        r"AIza[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+        r"glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
+        r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}|"
+        r"(?:AKIA|ASIA)[A-Z0-9]{16})\b",
+        re.ASCII
+    ),
+
     "CPF": re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|\b\d{11}\b"),
 
     "RG": re.compile(

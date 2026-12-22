@@ -43,6 +43,9 @@ cat > "$FIXTURE/configmap.yaml" <<'EOF'
 kind: ConfigMap
 metadata:
   name: ordinary-config
+data:
+  openai-api-key: sk-openai1234567890abcdefghijklmnop
+  stripe-key: sk-not-a-real-key-1234567890abcdefghijklmnop
 EOF
 
 bash "$SCRIPT" -d "$FIXTURE" --dry-run > "$FIXTURE/dry-run.log"
@@ -64,5 +67,7 @@ for file in "$FIXTURE/route.yaml" "$FIXTURE/package.yaml"; do
 done
 [[ ! -e "$FIXTURE/truncated.txt" ]] || { echo "unredactable private-key artifact was not removed" >&2; exit 1; }
 [[ -f "$FIXTURE/configmap.yaml" ]] || { echo "unrelated manifest was removed" >&2; exit 1; }
+! grep -Eq 'sk-(openai|not-a-real-key)' "$FIXTURE/configmap.yaml" \
+  || { echo "provider key remains in ConfigMap" >&2; exit 1; }
 
 echo "PASS: sensitive artifact cleanup"

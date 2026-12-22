@@ -806,14 +806,34 @@ The health endpoint works from a repository checkout. Collection endpoints invok
 
 Secret-manifest removal, private-key redaction, and value anonymization are separate operations:
 
-- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`, redacts PEM private-key blocks, and removes files when a key cannot be redacted. `--dry-run` reports matches without changing them.
-- `src/anonymization.py` is not called automatically by `run-ocp.sh` or the API. Run it manually against a copied or reviewed directory:
+- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`, redacts PEM private-key blocks, and removes files when a key cannot be redacted. It also applies the shared text anonymizer to collected files after collection. `--dry-run` reports private-key and Secret matches without changing files.
+- `src/anonymization.py` may also be run manually against a copied or reviewed directory:
 
 ```bash
 python3 src/anonymization.py /app/data/assessment --backup
 ```
 
 The anonymizer applies regular expressions for identifiers and contact data, tokens and API keys, certificates and private keys, and common infrastructure or banking fields. `--backup` creates a `.bak` file before each modified file. Regex-based masking is not a guarantee that all sensitive data has been removed.
+
+### External AI Artifact Boundary
+
+Harvester does not read cloud-provider credentials, acquire provider/API keys,
+contact LLM or inference APIs, or require any provider network access.
+Collection remains usable independently of external analysis. Sanitized
+manifests, metadata, certificate evidence and sampled pod logs are files
+written to the assessment storage boundary; `KubeOptix Analyzer` must perform
+its own final data-minimization review and obtain explicit, user-visible
+authorization before transmitting artifacts to a selected external provider.
+Provider selection and outbound inference are outside the Harvester process.
+
+The supported sanitizers cover Secret manifests, PEM private keys, common
+provider-key formats, bearer/JWT values, log credential fields, and selected
+PII patterns. They are deterministic cleanup aids, not a disclosure guarantee.
+Known blind spots include custom secret names, organization-specific identifiers,
+unlabelled credentials, unknown key formats, encoded or compressed values,
+free-text secrets, and PII that does not match a configured pattern. Review
+artifacts with the anonymizer and organizational controls before external
+transmission.
 
 ### OpenShift Deployment
 

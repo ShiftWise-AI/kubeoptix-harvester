@@ -17,6 +17,9 @@ POD = {
 }
 LOG = ("2024-01-01T00:00:00Z INFO Starting server\n"
        "2024-01-01T00:00:01Z ERROR boom token=abc123 Bearer xyz\n"
+       "2024-01-01T00:00:02Z openai_key=sk-openai1234567890abcdefghijklmnop\n"
+       "2024-01-01T00:00:03Z anthropic_key=sk-ant-anthropic1234567890abcdefghij\n"
+       "2024-01-01T00:00:04Z google_key=AIza1234567890abcdefghijklmnop\n"
        "2024-01-01T00:00:01Z   at com.x.Y(Y.java:1)\n")
 
 
@@ -43,6 +46,9 @@ class LogSamplingTest(unittest.TestCase):
             text = Path(by_name["app"]["artifact"]).read_text()
             self.assertNotIn("abc123", text)
             self.assertNotIn("xyz", text)
+            self.assertNotIn("sk-openai", text)
+            self.assertNotIn("sk-ant-", text)
+            self.assertNotIn("AIza", text)
 
     def test_empty_vs_not_enabled(self):
         with TemporaryDirectory() as tmp:

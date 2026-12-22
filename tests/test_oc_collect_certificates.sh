@@ -109,6 +109,7 @@ cp "$ROOT/src/rbac_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/collection_metadata.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/log_sampling.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/anonymization.py" "$FIXTURE_DIR/src/"
 export HARVESTER_METADATA_ACTIVE=1
 jq -n '{items: [{
   kind: "Pod", apiVersion: "v1",
