@@ -20,6 +20,8 @@
 - Added cluster-wide RBAC inventories with all namespace and cluster role bindings, resolved role rules, subject identities, ServiceAccount token automount settings, and explicit partial-collection status. Secret contents and tokens are excluded.
 - Added per-container pod log sampling with namespace, pod, container and workload identity, normalized timestamps and levels, startup/shutdown events, and stack traces, summarized in `resources/log-sampling/run-<id>/summary.json`.
 - Log sampling reports `collected`, `empty`, `not_enabled`, `failed` and `expired` statuses with reasons, marks truncated samples, and lists failures and expired logs in the summary. Tokens, credentials and private keys are redacted before logs are written.
+- Refactored sensitive-data redaction with credential and private-key masking, plus validated PII detection for `pt-BR`, `en-US`, `es-ES` and `it-IT`. Locale selection is configurable with `LOG_ANONYMIZATION_LOCALES` (default `auto`), and redaction can be disabled with `ENABLE_LOG_ANONYMIZATION`.
+- Added `/collect/status/details` to report collection state, progress and errors.
 
 ### Changed
 
