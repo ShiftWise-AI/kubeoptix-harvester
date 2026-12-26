@@ -20,6 +20,13 @@
       "impact_statement": "This finding affects Docker daemon bind-mount setup during docker cp. The Containerfile fails if docker/daemon or cmd/dockerd enters the oc dependency graph. The runtime contains only oc/kubectl clients and does not mount containers or run the vulnerable Docker daemon."
     },
     {
+      "vulnerability": {"name": "CVE-2026-92543"},
+      "products": [{"@id": "pkg:golang/github.com/docker/docker@v28.5.2%2Bincompatible"}],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "This finding affects Docker Engine registry certificate verification and DNS checks in server-side engine code. The Containerfile fails if docker/daemon or cmd/dockerd enters the oc dependency graph. The runtime contains only oc/kubectl clients and no Docker Engine registry or DNS verification path."
+    },
+    {
       "vulnerability": {"name": "CVE-2026-33540"},
       "products": [{"@id": "pkg:golang/github.com/distribution/distribution/v3@v3.0.0-20230519140516-983358f8e250"}],
       "status": "not_affected",
