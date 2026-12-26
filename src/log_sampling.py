@@ -10,6 +10,7 @@ import sys
 import uuid
 
 from network_isolation import now
+from anonymization import mask_sensitive_data
 
 LEVELS = {
     "TRACE": "TRACE", "DEBUG": "DEBUG", "INFO": "INFO", "NOTICE": "INFO",
@@ -25,30 +26,13 @@ STACK_START_RE = re.compile(
     r"(Traceback \(most recent call last\)|^\s*Exception in thread|^\s*panic:|goroutine \d+ \[|"
     r"\b[\w.$]+(?:Exception|Error)\b.*:|^\s+at [\w.$<>]+\()")
 STACK_CONT_RE = re.compile(r"^(\s+(at |File |\.\.\. )|\s*Caused by:|\s+\S+\.go:\d+|\s+\S+\(\))")
-SECRET_PATTERNS = (
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.DOTALL),
-     "[REDACTED]"),
-    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"), "Bearer [REDACTED]"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), "[REDACTED]"),
-    (re.compile(r"(?i)\b((?:[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-                r"access[_-]?key|private[_-]?key|credential|authorization)[\w.-]*)[\"']?\s*[=:]\s*)"
-                r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)(://[^/\s:@]+:)[^@\s/]+@"), r"\1[REDACTED]@"),
-    (re.compile(r"\b(?:sha256~|ghp_|gho_|xox[bap]-|AKIA)[A-Za-z0-9_-]{8,}"), "[REDACTED]"),
-    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|"
-                r"AIza[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
-                r"glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
-                r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}|"
-                r"(?:AKIA|ASIA)[A-Z0-9]{16})\b"), "[REDACTED]"),
-)
 MAX_EVENTS = 5
 MAX_STACK_LINES = 15
 
 
 def redact(text):
-    for pattern, replacement in SECRET_PATTERNS:
-        text = pattern.sub(replacement, text)
-    return text
+    masked, _ = mask_sensitive_data(text)
+    return masked
 
 
 def safe_name(value):

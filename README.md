@@ -744,6 +744,7 @@ An empty namespace string returns `400`. Only one collection can run at a time; 
 
 ```bash
 curl http://localhost:8000/collect/status
+curl http://localhost:8000/collect/status/details
 ```
 
 The response is a JSON integer from `0` to `100`. Progress is process-local and is reset when the API process restarts; it is not persisted.
@@ -756,6 +757,10 @@ curl -X DELETE http://localhost:8000/assessment
 ```
 
 `GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment`, returns `404` before that directory exists, and returns `409` while collection is running. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
+
+`GET /collect/status/details` returns `state` (`idle`, `running`, `completed`, or
+`failed`), `progress` (0–100), and `error` (`null` or an object with `code` and
+`message`). The existing `/collect/status` endpoint continues to return an integer.
 
 ### Download collected files
 

@@ -69,7 +69,12 @@ class ErrorResponse(BaseModel):
 
 ASSESSMENT_DIR = Path("/app/data/assessment")
 NAMESPACES_SCRIPT = "/app/collectors/oc_collect_namespaces.sh"
-collection_state = {"progress": 0, "running": False}
+collection_state = {
+    "progress": 0,
+    "running": False,
+    "state": "idle",
+    "error": None,
+}
 collection_state_lock = threading.Lock()
 
 ASSESSMENT_COLLECTION_RUNNING = "ASSESSMENT_COLLECTION_RUNNING"
@@ -97,6 +102,7 @@ def run_collection(namespaces: str) -> None:
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
 
+    failure: dict[str, str] | None = None
     try:
         process = subprocess.Popen(
             ["bash", RUN_SCRIPT, "--namespaces", namespaces],
@@ -121,15 +127,20 @@ def run_collection(namespaces: str) -> None:
 
         return_code = process.wait()
         if return_code == 0:
-            update_collection_progress(100)
             logger.info("Collection script finished successfully")
         else:
             logger.error("Collection script failed with exit code: %s", return_code)
+            failure = {"code": "COLLECTION_FAILED", "message": "Collection script failed"}
     except Exception:
         logger.exception("Failed to execute collection script")
+        failure = {"code": "COLLECTION_FAILED", "message": "Failed to execute collection script"}
     finally:
         with collection_state_lock:
             collection_state["running"] = False
+            collection_state["state"] = "failed" if failure else "completed"
+            collection_state["error"] = failure
+            if failure is None:
+                collection_state["progress"] = 100
 
 
 def fetch_namespaces() -> dict[str, object]:
@@ -358,6 +369,8 @@ def collect(payload: CollectRequest, background_tasks: BackgroundTasks) -> Colle
             raise HTTPException(status_code=409, detail="a collection is already running")
         collection_state["progress"] = 0
         collection_state["running"] = True
+        collection_state["state"] = "running"
+        collection_state["error"] = None
 
     background_tasks.add_task(run_collection, namespaces)
     return CollectResponse(
@@ -370,6 +383,16 @@ def collect(payload: CollectRequest, background_tasks: BackgroundTasks) -> Colle
 def collection_status() -> int:
     with collection_state_lock:
         return int(collection_state["progress"])
+
+
+@app.get("/collect/status/details", tags=["collector"])
+def collection_status_details() -> dict[str, object]:
+    with collection_state_lock:
+        return {
+            "state": collection_state["state"],
+            "progress": collection_state["progress"],
+            "error": collection_state["error"],
+        }
 
 
 @app.get("/namespaces", response_model=NamespacesResponse, tags=["collector"])
