@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 from fastapi import HTTPException
@@ -86,6 +87,52 @@ class AssessmentDownloadTests(unittest.TestCase):
         (api.ASSESSMENT_DIR / "outside.txt").symlink_to(target)
 
         self.assert_api_error(422, api.ASSESSMENT_EMPTY)
+
+
+class CollectionStatusTests(unittest.TestCase):
+    def setUp(self):
+        with api.collection_state_lock:
+            self.original_state = api.collection_state.copy()
+            api.collection_state.update(progress=0, running=False, state="idle", error=None)
+
+    def tearDown(self):
+        with api.collection_state_lock:
+            api.collection_state.update(self.original_state)
+
+    def test_collection_transitions_and_legacy_progress(self):
+        self.assertEqual(api.collection_status_details(), {"state": "idle", "progress": 0, "error": None})
+        tasks = mock.Mock()
+        with mock.patch.object(api.os.path, "isfile", return_value=True):
+            api.collect(api.CollectRequest(namespaces="test"), tasks)
+        self.assertEqual(api.collection_status_details(), {"state": "running", "progress": 0, "error": None})
+        process = mock.Mock(stdout=iter(["[PROGRESS] 100\n"]), **{"wait.return_value": 0})
+
+        def wait():
+            self.assertEqual(api.collection_status_details(), {"state": "running", "progress": 100, "error": None})
+            return 0
+
+        process.wait.side_effect = wait
+        with mock.patch.object(api.subprocess, "Popen", return_value=process):
+            api.run_collection("test")
+        self.assertEqual(api.collection_status(), 100)
+        self.assertEqual(api.collection_status_details(), {"state": "completed", "progress": 100, "error": None})
+
+    def test_collection_failure_does_not_report_completion(self):
+        with api.collection_state_lock:
+            api.collection_state.update(progress=100, running=True, state="running", error=None)
+        process = mock.Mock(stdout=iter(()), **{"wait.return_value": 1})
+        with mock.patch.object(api.subprocess, "Popen", return_value=process):
+            api.run_collection("test")
+        self.assertEqual(api.collection_status_details(), {
+            "state": "failed", "progress": 100,
+            "error": {"code": "COLLECTION_FAILED", "message": "Collection script failed"},
+        })
+
+    def test_collection_start_failure_is_reported(self):
+        with mock.patch.object(api.subprocess, "Popen", side_effect=OSError("unavailable")):
+            api.run_collection("test")
+        self.assertEqual(api.collection_status_details()["state"], "failed")
+        self.assertEqual(api.collection_status_details()["error"]["code"], "COLLECTION_FAILED")
 
 
 if __name__ == "__main__":
