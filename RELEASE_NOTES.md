@@ -25,7 +25,7 @@
   service before every collection. Log anonymization is limited to
   `apps/*/pod-logs`, failures permanently guard artifact exposure until cleanup
   or a successful retry, and Helm/local URL configuration is documented.
-- Added `/collect/status/details` to report collection state, progress and errors.
+- Added `/collect/status/details` to report collection state, progress, errors, and incremental per-namespace status for the current run.
 
 ### Changed
 

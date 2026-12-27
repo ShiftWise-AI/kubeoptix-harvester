@@ -138,12 +138,14 @@ for index in "${!NAMESPACE_LIST[@]}"; do
   if (( index > 0 )); then
     collect_args+=(--skip-rbac)
   fi
+  echo "[NAMESPACE_STATUS] $ns running"
   if COLLECTION_PROGRESS_START="$progress_start" \
     COLLECTION_PROGRESS_END="$progress_end" \
     bash "$COLLECT_SCRIPT" "${collect_args[@]}"; then
-    :
+    echo "[NAMESPACE_STATUS] $ns completed"
   else
     status=$?
+    echo "[NAMESPACE_STATUS] $ns failed"
     if (( status == 2 )); then
       COLLECTION_INCOMPLETE=1
     else

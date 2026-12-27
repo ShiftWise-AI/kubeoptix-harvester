@@ -42,6 +42,8 @@ logging.basicConfig(
 logger = logging.getLogger("kubeoptix.api")
 RUN_SCRIPT = "/app/run-ocp.sh"
 PROGRESS_PREFIX = "[PROGRESS] "
+NAMESPACE_STATUS_PREFIX = "[NAMESPACE_STATUS] "
+NAMESPACE_STATUSES = {"pending", "running", "completed", "failed", "unavailable"}
 
 
 app = FastAPI(
@@ -88,6 +90,7 @@ collection_state = {
     "running": False,
     "state": "idle",
     "error": None,
+    "namespace_statuses": [],
 }
 collection_state_lock = threading.Lock()
 
@@ -116,8 +119,47 @@ def update_collection_progress(progress: int) -> None:
             collection_state["progress"] = min(progress, 99)
 
 
+def initialize_namespace_statuses(namespaces: str) -> None:
+    namespace_statuses = [
+        {"namespace": namespace, "status": "pending"}
+        for namespace in namespaces.split()
+    ]
+    with collection_state_lock:
+        collection_state["namespace_statuses"] = namespace_statuses
+
+
+def update_namespace_status(namespace: str, status: str) -> None:
+    if status not in NAMESPACE_STATUSES:
+        raise ValueError(f"invalid namespace status: {status}")
+
+    with collection_state_lock:
+        namespace_statuses = collection_state["namespace_statuses"]
+        if not isinstance(namespace_statuses, list):
+            return
+        for item in namespace_statuses:
+            if isinstance(item, dict) and item.get("namespace") == namespace:
+                item["status"] = status
+
+
+def parse_namespace_status_marker(marker: str) -> None:
+    namespace, separator, status = marker.removeprefix(NAMESPACE_STATUS_PREFIX).rpartition(" ")
+    if not separator or not namespace:
+        raise ValueError("invalid namespace status marker")
+    update_namespace_status(namespace, status)
+
+
 def run_collection(namespaces: str, anonymize_application_logs: bool | None = None) -> None:
     logger.info("Starting collection script for namespaces: %s", namespaces)
+    with collection_state_lock:
+        known_namespaces = [
+            item.get("namespace")
+            for item in collection_state["namespace_statuses"]
+            if isinstance(item, dict)
+        ]
+        should_initialize = known_namespaces != namespaces.split()
+    if should_initialize:
+        initialize_namespace_statuses(namespaces)
+
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     if anonymize_application_logs is None:
@@ -133,6 +175,9 @@ def run_collection(namespaces: str, anonymize_application_logs: bool | None = No
                 collection_state["running"] = False
                 collection_state["state"] = "failed"
                 collection_state["error"] = failure
+                for item in collection_state["namespace_statuses"]:
+                    if item["status"] in ("pending", "running"):
+                        item["status"] = "unavailable"
             return
         except SettingsInvalidError as exc:
             failure = {
@@ -144,6 +189,9 @@ def run_collection(namespaces: str, anonymize_application_logs: bool | None = No
                 collection_state["running"] = False
                 collection_state["state"] = "failed"
                 collection_state["error"] = failure
+                for item in collection_state["namespace_statuses"]:
+                    if item["status"] in ("pending", "running"):
+                        item["status"] = "unavailable"
             return
     env["HARVESTER_SETTINGS_CAPTURED"] = "1"
     env["HARVESTER_ANONYMIZE_APPLICATION_LOGS"] = str(anonymize_application_logs).lower()
@@ -160,6 +208,9 @@ def run_collection(namespaces: str, anonymize_application_logs: bool | None = No
                 "code": "COLLECTION_FAILED",
                 "message": "Failed to protect collection artifacts before starting",
             }
+            for item in collection_state["namespace_statuses"]:
+                if item["status"] in ("pending", "running"):
+                    item["status"] = "unavailable"
         return
     env["HARVESTER_COLLECTION_GUARD_ACTIVE"] = "1"
     env["HARVESTER_COLLECTION_GUARD_TOKEN"] = guard_token
@@ -184,6 +235,11 @@ def run_collection(namespaces: str, anonymize_application_logs: bool | None = No
                         update_collection_progress(int(msg.removeprefix(PROGRESS_PREFIX)))
                     except ValueError:
                         logger.warning("Invalid collection progress marker: %s", msg)
+                elif msg.startswith(NAMESPACE_STATUS_PREFIX):
+                    try:
+                        parse_namespace_status_marker(msg)
+                    except ValueError:
+                        logger.warning("Invalid namespace status marker: %s", msg)
                 if msg:
                     logger.info("[collector] %s", msg)
 
@@ -228,6 +284,13 @@ def run_collection(namespaces: str, anonymize_application_logs: bool | None = No
                 collection_state["progress"] = 100
             else:
                 collection_state["progress"] = min(int(collection_state["progress"]), 99)
+            for item in collection_state["namespace_statuses"]:
+                if failure is None and item["status"] in ("pending", "running"):
+                    item["status"] = "completed"
+                elif failure is not None and item["status"] == "running":
+                    item["status"] = "failed"
+                elif failure is not None and item["status"] == "pending":
+                    item["status"] = "unavailable"
 
 
 def fetch_namespaces() -> dict[str, object]:
@@ -501,6 +564,10 @@ def collect(payload: CollectRequest, background_tasks: BackgroundTasks) -> Colle
         collection_state["running"] = True
         collection_state["state"] = "running"
         collection_state["error"] = None
+        collection_state["namespace_statuses"] = [
+            {"namespace": namespace, "status": "pending"}
+            for namespace in namespaces.split()
+        ]
 
     background_tasks.add_task(
         run_collection,
@@ -531,6 +598,11 @@ def collection_status_details() -> dict[str, object]:
             "state": collection_state["state"],
             "progress": collection_state["progress"],
             "error": collection_state["error"],
+            "namespace_statuses": [
+                dict(item)
+                for item in collection_state["namespace_statuses"]
+                if isinstance(item, dict)
+            ],
         }
 
 
@@ -592,6 +664,7 @@ def cleanup_assessment_data() -> CleanupResponse:
         collection_state["running"] = False
         collection_state["state"] = "idle"
         collection_state["error"] = None
+        collection_state["namespace_statuses"] = []
 
     return CleanupResponse(
         status="ok",
