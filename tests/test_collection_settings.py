@@ -32,6 +32,16 @@ class Response:
 
 
 class CollectionSettingsTests(unittest.TestCase):
+    def test_empty_service_url_uses_default_contract_endpoint(self):
+        with mock.patch.dict(
+            "os.environ",
+            {"CONFIGURATIONS_SERVICE_URL": ""},
+        ):
+            self.assertEqual(
+                settings.settings_endpoint(),
+                "http://configurations-api:8000/system-settings",
+            )
+
     def test_true_and_false_are_loaded_from_required_boolean_contract(self):
         for value in (True, False):
             with self.subTest(value=value):
@@ -118,6 +128,10 @@ class CollectionSettingsTests(unittest.TestCase):
             values,
         )
         self.assertIn("CONFIGURATIONS_SERVICE_URL", statefulset)
+        self.assertIn(
+            'default "http://configurations-api:8000"',
+            statefulset,
+        )
         self.assertIn("CONFIGURATIONS_SETTINGS_TIMEOUT_SECONDS", statefulset)
 
 

@@ -30,12 +30,10 @@ class SettingsInvalidError(RuntimeError):
 
 
 def settings_endpoint(base_url: str | None = None) -> str:
-    configured = (base_url or os.getenv(
+    raw_url = base_url if base_url is not None else os.getenv(
         "CONFIGURATIONS_SERVICE_URL",
-        DEFAULT_CONFIGURATIONS_SERVICE_URL,
-    )).strip().rstrip("/")
-    if not configured:
-        raise SettingsUnavailableError("Configurations service URL is not configured")
+    )
+    configured = (raw_url or DEFAULT_CONFIGURATIONS_SERVICE_URL).strip().rstrip("/")
     parsed = urlsplit(configured)
     if (
         parsed.scheme not in ("http", "https")
