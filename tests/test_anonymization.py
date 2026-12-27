@@ -99,6 +99,71 @@ class AnonymizationTest(unittest.TestCase):
         self.assertTrue(found)
         self.assertNotIn("person@example.com", redacted)
 
+    def test_application_log_scope_preserves_other_artifacts_and_content(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_path = root / "app-a" / "apps" / "api" / "pod-logs" / "pod" / "api.log"
+            log_path.parent.mkdir(parents=True)
+            log_path.write_text(
+                "keep this line\nemail=person@example.com\n",
+                encoding="utf-8",
+            )
+            text_path = root / "app-a" / "resources" / "report.txt"
+            text_path.parent.mkdir(parents=True)
+            text_path.write_text("email=resource@example.com\n", encoding="utf-8")
+            yaml_path = root / "app-a" / "apps" / "api" / "deployment.yaml"
+            yaml_path.write_text("metadata:\n  name: api\n", encoding="utf-8")
+
+            count = anonymization.anonymize_application_logs(root)
+
+            self.assertEqual(count, 1)
+            self.assertEqual(
+                log_path.read_text(encoding="utf-8"),
+                "keep this line\nemail=<EMAIL_REDACTED>\n",
+            )
+            self.assertEqual(
+                text_path.read_text(encoding="utf-8"),
+                "email=resource@example.com\n",
+            )
+            self.assertEqual(
+                yaml_path.read_text(encoding="utf-8"),
+                "metadata:\n  name: api\n",
+            )
+
+    def test_application_log_failure_blocks_without_backup_or_partial_success(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_path = (
+                root / "app-a" / "apps" / "api" / "pod-logs" / "pod" / "api.log"
+            )
+            log_path.parent.mkdir(parents=True)
+            log_path.write_bytes(b"\xffemail=person@example.com")
+
+            with self.assertRaises(RuntimeError):
+                anonymization.anonymize_application_logs(root)
+
+            marker = root / ".kubeoptix-collection-blocked.json"
+            self.assertEqual(
+                json.loads(marker.read_text(encoding="utf-8"))["code"],
+                "ANONYMIZATION_FAILED",
+            )
+            self.assertEqual(
+                log_path.read_bytes(),
+                b"\xffemail=person@example.com",
+            )
+            self.assertEqual(list(log_path.parent.glob("*.bak")), [])
+
+    def test_process_directory_reports_failures(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "invalid.txt").write_bytes(b"\xff")
+            with mock.patch.object(anonymization, "show_progress"):
+                self.assertEqual(anonymization.process_directory(root), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

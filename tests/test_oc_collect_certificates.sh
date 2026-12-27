@@ -5,6 +5,9 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 COLLECTOR="$ROOT/collectors/oc_collect_certificates.sh"
 FIXTURE_DIR="$(mktemp -d)"
 export FIXTURE_DIR
+export HARVESTER_SETTINGS_CAPTURED=1
+export HARVESTER_ANONYMIZE_APPLICATION_LOGS=false
+export ENABLE_LOG_ANONYMIZATION=false
 trap 'rm -rf -- "$FIXTURE_DIR"' EXIT
 
 fail() {
@@ -108,6 +111,7 @@ cp "$ROOT/src/security_context.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/rbac_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/collection_metadata.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/collection_settings.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/log_sampling.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/anonymization.py" "$FIXTURE_DIR/src/"
 export HARVESTER_METADATA_ACTIVE=1

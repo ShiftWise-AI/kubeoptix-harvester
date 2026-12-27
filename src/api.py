@@ -18,12 +18,26 @@ from starlette.background import BackgroundTask
 from starlette.responses import FileResponse
 import uvicorn
 
+SRC_DIR = Path(__file__).resolve().parent
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from collection_settings import (  # noqa: E402
+    SettingsInvalidError,
+    SettingsUnavailableError,
+    block_collection_guard,
+    complete_collection_guard,
+    fetch_log_anonymization_setting,
+    read_collection_guard,
+    start_collection_guard,
+)
+
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
     level=LOG_LEVEL,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    stream=sys.stdout,
+    stream=sys.stderr,
 )
 logger = logging.getLogger("kubeoptix.api")
 RUN_SCRIPT = "/app/run-ocp.sh"
@@ -82,25 +96,73 @@ ASSESSMENT_NOT_FOUND = "ASSESSMENT_NOT_FOUND"
 ASSESSMENT_INVALID_PATH = "ASSESSMENT_INVALID_PATH"
 ASSESSMENT_EMPTY = "ASSESSMENT_EMPTY"
 ASSESSMENT_DOWNLOAD_FAILED = "ASSESSMENT_DOWNLOAD_FAILED"
+ASSESSMENT_BLOCKED = "ASSESSMENT_BLOCKED"
+ANONYMIZATION_FAILED = "ANONYMIZATION_FAILED"
+SETTINGS_UNAVAILABLE = "SETTINGS_UNAVAILABLE"
+SETTINGS_INVALID = "SETTINGS_INVALID"
 
 DOWNLOAD_ERROR_RESPONSES = {
     404: {"model": ErrorResponse},
     409: {"model": ErrorResponse},
     422: {"model": ErrorResponse},
     500: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
 }
 
 
 def update_collection_progress(progress: int) -> None:
     if 0 <= progress <= 100:
         with collection_state_lock:
-            collection_state["progress"] = progress
+            collection_state["progress"] = min(progress, 99)
 
 
-def run_collection(namespaces: str) -> None:
+def run_collection(namespaces: str, anonymize_application_logs: bool | None = None) -> None:
     logger.info("Starting collection script for namespaces: %s", namespaces)
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    if anonymize_application_logs is None:
+        try:
+            anonymize_application_logs = fetch_log_anonymization_setting()
+        except SettingsUnavailableError as exc:
+            failure = {
+                "code": SETTINGS_UNAVAILABLE,
+                "message": "Configurations service is unavailable; collection was not started",
+            }
+            logger.error("%s: %s", failure["code"], exc)
+            with collection_state_lock:
+                collection_state["running"] = False
+                collection_state["state"] = "failed"
+                collection_state["error"] = failure
+            return
+        except SettingsInvalidError as exc:
+            failure = {
+                "code": SETTINGS_INVALID,
+                "message": "Configurations response is invalid; collection was not started",
+            }
+            logger.error("%s: %s", failure["code"], exc)
+            with collection_state_lock:
+                collection_state["running"] = False
+                collection_state["state"] = "failed"
+                collection_state["error"] = failure
+            return
+    env["HARVESTER_SETTINGS_CAPTURED"] = "1"
+    env["HARVESTER_ANONYMIZE_APPLICATION_LOGS"] = str(anonymize_application_logs).lower()
+    env["ENABLE_LOG_ANONYMIZATION"] = str(anonymize_application_logs).lower()
+    try:
+        guard_token = start_collection_guard(ASSESSMENT_DIR)
+    except OSError as exc:
+        logger.error("Failed to create collection guard: %s", exc)
+        with collection_state_lock:
+            collection_state["running"] = False
+            collection_state["state"] = "failed"
+            collection_state["progress"] = 0
+            collection_state["error"] = {
+                "code": "COLLECTION_FAILED",
+                "message": "Failed to protect collection artifacts before starting",
+            }
+        return
+    env["HARVESTER_COLLECTION_GUARD_ACTIVE"] = "1"
+    env["HARVESTER_COLLECTION_GUARD_TOKEN"] = guard_token
 
     failure: dict[str, str] | None = None
     try:
@@ -131,16 +193,41 @@ def run_collection(namespaces: str) -> None:
         else:
             logger.error("Collection script failed with exit code: %s", return_code)
             failure = {"code": "COLLECTION_FAILED", "message": "Collection script failed"}
-    except Exception:
+    except (OSError, UnicodeError):
         logger.exception("Failed to execute collection script")
         failure = {"code": "COLLECTION_FAILED", "message": "Failed to execute collection script"}
     finally:
+        guard_error = read_collection_guard(ASSESSMENT_DIR)
+        if failure is None and guard_error is None:
+            complete_collection_guard(ASSESSMENT_DIR, guard_token)
+        elif failure is None and guard_error.get("code") != "COLLECTION_INTERRUPTED":
+            failure = guard_error
+        elif failure is None:
+            complete_collection_guard(ASSESSMENT_DIR, guard_token)
+        elif guard_error is None or guard_error.get("code") == "COLLECTION_INTERRUPTED":
+            if anonymize_application_logs:
+                failure = {
+                    "code": ANONYMIZATION_FAILED,
+                    "message": "Collection failed before application logs were safely anonymized",
+                }
+                block_collection_guard(
+                    ASSESSMENT_DIR,
+                    failure["code"],
+                    failure["message"],
+                    guard_token,
+                )
+            else:
+                complete_collection_guard(ASSESSMENT_DIR, guard_token)
+        elif guard_error.get("code") in (ANONYMIZATION_FAILED, "COLLECTION_FAILED"):
+            failure = guard_error
         with collection_state_lock:
             collection_state["running"] = False
             collection_state["state"] = "failed" if failure else "completed"
             collection_state["error"] = failure
             if failure is None:
                 collection_state["progress"] = 100
+            else:
+                collection_state["progress"] = min(int(collection_state["progress"]), 99)
 
 
 def fetch_namespaces() -> dict[str, object]:
@@ -224,6 +311,14 @@ def raise_api_error(status_code: int, code: str, message: str) -> None:
     )
 
 
+def assessment_guard_error() -> dict[str, str] | None:
+    return read_collection_guard(ASSESSMENT_DIR)
+
+
+def raise_assessment_guard_error(error: dict[str, str]) -> None:
+    raise_api_error(503, error["code"], error["message"])
+
+
 def remove_temporary_file(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
@@ -281,6 +376,9 @@ def assessment_tree():
                 ASSESSMENT_COLLECTION_RUNNING,
                 "Assessment listing is unavailable while a collection is running",
             )
+        guard_error = assessment_guard_error()
+        if guard_error is not None:
+            raise_assessment_guard_error(guard_error)
         root = Path(ASSESSMENT_DIR)
         if not root.exists():
             raise HTTPException(
@@ -308,6 +406,9 @@ def download_assessment() -> FileResponse:
                 ASSESSMENT_COLLECTION_RUNNING,
                 "Assessment download is unavailable while a collection is running",
             )
+        guard_error = assessment_guard_error()
+        if guard_error is not None:
+            raise_assessment_guard_error(guard_error)
 
         if not ASSESSMENT_DIR.exists():
             raise_api_error(
@@ -355,7 +456,15 @@ def healthcheck() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/collect", response_model=CollectResponse, tags=["collector"])
+@app.post(
+    "/collect",
+    response_model=CollectResponse,
+    tags=["collector"],
+    responses={
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
 def collect(payload: CollectRequest, background_tasks: BackgroundTasks) -> CollectResponse:
     namespaces = payload.namespaces.strip()
     if not namespaces:
@@ -367,12 +476,37 @@ def collect(payload: CollectRequest, background_tasks: BackgroundTasks) -> Colle
     with collection_state_lock:
         if collection_state["running"]:
             raise HTTPException(status_code=409, detail="a collection is already running")
+        try:
+            anonymize_application_logs = fetch_log_anonymization_setting()
+        except SettingsUnavailableError:
+            raise_api_error(
+                503,
+                SETTINGS_UNAVAILABLE,
+                "Configurations service is unavailable; collection was not started",
+            )
+        except SettingsInvalidError:
+            raise_api_error(
+                503,
+                SETTINGS_INVALID,
+                "Configurations response is invalid; collection was not started",
+            )
+        guard_error = assessment_guard_error()
+        if guard_error is not None and not anonymize_application_logs:
+            raise_api_error(
+                409,
+                ASSESSMENT_BLOCKED,
+                "Assessment artifacts are blocked; enable anonymization and rerun, or clean assessment data",
+            )
         collection_state["progress"] = 0
         collection_state["running"] = True
         collection_state["state"] = "running"
         collection_state["error"] = None
 
-    background_tasks.add_task(run_collection, namespaces)
+    background_tasks.add_task(
+        run_collection,
+        namespaces,
+        anonymize_application_logs,
+    )
     return CollectResponse(
         status="accepted",
         message="Collection started in the background",
@@ -388,6 +522,11 @@ def collection_status() -> int:
 @app.get("/collect/status/details", tags=["collector"])
 def collection_status_details() -> dict[str, object]:
     with collection_state_lock:
+        if not collection_state["running"] and collection_state["state"] == "idle":
+            guard_error = assessment_guard_error()
+            if guard_error is not None:
+                collection_state["state"] = "failed"
+                collection_state["error"] = guard_error
         return {
             "state": collection_state["state"],
             "progress": collection_state["progress"],
@@ -449,6 +588,10 @@ def cleanup_assessment_data() -> CleanupResponse:
         except Exception as exc:
             logger.exception("Error while cleaning assessment data")
             raise HTTPException(status_code=500, detail=f"failed to clean assessment data: {exc}") from exc
+        collection_state["progress"] = 0
+        collection_state["running"] = False
+        collection_state["state"] = "idle"
+        collection_state["error"] = None
 
     return CleanupResponse(
         status="ok",

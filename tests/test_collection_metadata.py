@@ -584,6 +584,9 @@ class CollectionMetadataTests(unittest.TestCase):
             with patch.dict(os.environ, {
                 "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
                 "COLLECTION_PROGRESS_START": "0", "COLLECTION_PROGRESS_END": "100",
+                "HARVESTER_SETTINGS_CAPTURED": "1",
+                "HARVESTER_ANONYMIZE_APPLICATION_LOGS": "false",
+                "ENABLE_LOG_ANONYMIZATION": "false",
             }):
                 result = metadata.run_collection(output, ["bash", str(harness), str(output)])
             self.assertEqual(result, 0)

@@ -19,8 +19,12 @@
 - Added SCC manifests and RBAC grant evidence, authorized ServiceAccount associations, controller security templates, and per-Pod admission SCCs. Admitted security contexts and runtime UID/GID observations remain separate; no Secrets or private keys are collected by this inventory.
 - Added cluster-wide RBAC inventories with all namespace and cluster role bindings, resolved role rules, subject identities, ServiceAccount token automount settings, and explicit partial-collection status. Secret contents and tokens are excluded.
 - Added per-container pod log sampling with namespace, pod, container and workload identity, normalized timestamps and levels, startup/shutdown events, and stack traces, summarized in `resources/log-sampling/run-<id>/summary.json`.
-- Log sampling reports `collected`, `empty`, `not_enabled`, `failed` and `expired` statuses with reasons, marks truncated samples, and lists failures and expired logs in the summary. Tokens, credentials and private keys are redacted before logs are written.
-- Refactored sensitive-data redaction with credential and private-key masking, plus validated PII detection for `pt-BR`, `en-US`, `es-ES` and `it-IT`. Locale selection is configurable with `LOG_ANONYMIZATION_LOCALES` (default `auto`), and redaction can be disabled with `ENABLE_LOG_ANONYMIZATION`.
+- Log sampling reports `collected`, `empty`, `not_enabled`, `failed` and `expired` statuses with reasons, marks truncated samples, and lists failures and expired logs in the summary.
+- Refactored sensitive-data redaction with credential and private-key masking, plus validated PII detection for `pt-BR`, `en-US`, `es-ES` and `it-IT`. Locale selection is configurable with `LOG_ANONYMIZATION_LOCALES` (default `auto`).
+- Added authoritative `anonymizeApplicationLogs` lookup from the Configurations
+  service before every collection. Log anonymization is limited to
+  `apps/*/pod-logs`, failures permanently guard artifact exposure until cleanup
+  or a successful retry, and Helm/local URL configuration is documented.
 - Added `/collect/status/details` to report collection state, progress and errors.
 
 ### Changed

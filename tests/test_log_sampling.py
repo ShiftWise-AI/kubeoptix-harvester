@@ -33,7 +33,11 @@ def fake_oc(arguments):
 
 class LogSamplingTest(unittest.TestCase):
     def test_statuses_and_redaction(self):
-        with TemporaryDirectory() as tmp, mock.patch.object(log_sampling, "run_oc", fake_oc):
+        with (
+            TemporaryDirectory() as tmp,
+            mock.patch.object(log_sampling, "run_oc", fake_oc),
+            mock.patch.dict("os.environ", {"ENABLE_LOG_ANONYMIZATION": "true"}),
+        ):
             report, _ = log_sampling.collect("ns", Path(tmp), 3)
             by_name = {c["container"]: c for c in report["pods"][0]["containers"]}
             self.assertEqual(report["status"], "partial")
@@ -44,11 +48,24 @@ class LogSamplingTest(unittest.TestCase):
             self.assertEqual(len(by_name["app"]["stack_traces"]), 1)
             self.assertEqual(report["pods"][0]["workload"], {"kind": "Deployment", "name": "web"})
             text = Path(by_name["app"]["artifact"]).read_text()
+            self.assertIn("abc123", text)
+            log_sampling.anonymize_application_logs(Path(tmp))
+            text = Path(by_name["app"]["artifact"]).read_text()
             self.assertNotIn("abc123", text)
             self.assertNotIn("xyz", text)
             self.assertNotIn("sk-openai", text)
             self.assertNotIn("sk-ant-", text)
             self.assertNotIn("AIza", text)
+
+    def test_disabled_setting_preserves_collected_log_content(self):
+        with (
+            TemporaryDirectory() as tmp,
+            mock.patch.object(log_sampling, "run_oc", fake_oc),
+            mock.patch.dict("os.environ", {"ENABLE_LOG_ANONYMIZATION": "false"}),
+        ):
+            report, _ = log_sampling.collect("ns", Path(tmp), 3)
+            artifact = report["pods"][0]["containers"][0]["artifact"]
+            self.assertEqual(Path(artifact).read_text(), LOG)
 
     def test_empty_vs_not_enabled(self):
         with TemporaryDirectory() as tmp:

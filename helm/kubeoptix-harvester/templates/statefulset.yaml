@@ -43,6 +43,10 @@ spec:
               value: {{ .Values.podEnv.TZ | quote }}
             - name: HARVESTER_RETENTION_HOURS
               value: {{ .Values.podEnv.artifactRetentionHours | default 24 | quote }}
+            - name: CONFIGURATIONS_SERVICE_URL
+              value: {{ .Values.podEnv.configurationsServiceUrl | quote }}
+            - name: CONFIGURATIONS_SETTINGS_TIMEOUT_SECONDS
+              value: {{ .Values.podEnv.configurationsSettingsTimeoutSeconds | default 5 | quote }}
             {{- if $routeTLS.allowUnverifiedProbe }}
             - name: HARVESTER_TLS_ALLOW_UNVERIFIED
               value: "true"

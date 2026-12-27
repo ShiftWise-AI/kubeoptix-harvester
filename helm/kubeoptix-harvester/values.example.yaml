@@ -66,6 +66,8 @@ podEnv:
   KUBECONFIG: /tmp/.kube/config
   TZ: "America/Sao_Paulo"
   artifactRetentionHours: 24
+  configurationsServiceUrl: http://kubeoptix-configurations:8080
+  configurationsSettingsTimeoutSeconds: 5
 
 routeTLS:
   allowUnverifiedProbe: true

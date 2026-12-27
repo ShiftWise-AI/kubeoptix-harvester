@@ -137,6 +137,8 @@ The main configurable values are exposed through Helm values and command options
 | `scalePolicy.maxReplicas` | `1` | Maximum replicas |
 | `podEnv.HOME` | `/tmp` | Writable home directory |
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path for CLI tooling |
+| `podEnv.configurationsServiceUrl` | `http://kubeoptix-configurations:8080` | Base URL of the Configurations service |
+| `podEnv.configurationsSettingsTimeoutSeconds` | `5` | Timeout for `GET /system-settings` |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 | `--tail-lines` | `300` | Maximum log lines collected per pod |
 | `routeTLS.trustedCA.configMapName` | empty | Existing ConfigMap containing a trusted Route CA bundle |
@@ -151,13 +153,22 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 
 `run-ocp.sh` performs three steps:
 
-1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, capacity and storage inventories, autoscaling, network isolation,
+1. Reads `GET /system-settings` once and captures the required boolean
+   `anonymizeApplicationLogs`. A failed or invalid request prevents collection.
+2. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
+3. Collects the selected namespaces, capacity and storage inventories, autoscaling, network isolation,
    security context and cluster-wide RBAC evidence, certificate metadata, and TLS migration evidence with
    `oc_collect_all_namespaces.sh`, including active Route probes.
-3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
+4. Removes YAML manifests with `kind: Secret`, redacts PEM private keys, and, only
+   when configured with `true`, anonymizes application `.log` files beneath
+   `apps/*/pod-logs` before releasing the artifacts.
 
 Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If autoscaling, network, security context or RBAC evidence is incomplete, evidence is retained but the collection command returns a nonzero status. Failed TLS probes are retained as incomplete evidence and reported as warnings without failing the collection.
+
+The configuration is read again for the next collection. For direct local
+execution, set `CONFIGURATIONS_SERVICE_URL` to the service base URL, for example
+`http://localhost:8080`. Helm sets the in-cluster base URL with
+`podEnv.configurationsServiceUrl`. URLs must not contain credentials.
 
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
 
@@ -739,6 +750,10 @@ The job runs in the background and returns:
 ```
 
 An empty namespace string returns `400`. Only one collection can run at a time; a second request returns `409`.
+Configurations service unavailability, timeout, HTTP `404`, or another request
+failure returns `503` with `detail.code` `SETTINGS_UNAVAILABLE`; missing, invalid,
+or non-boolean `anonymizeApplicationLogs` returns `503` with
+`detail.code` `SETTINGS_INVALID`. No collection task is started in either case.
 
 ### Read progress
 
@@ -747,7 +762,9 @@ curl http://localhost:8000/collect/status
 curl http://localhost:8000/collect/status/details
 ```
 
-The response is a JSON integer from `0` to `100`. Progress is process-local and is reset when the API process restarts; it is not persisted.
+The response is a JSON integer from `0` to `100`. While a collection is
+running, progress remains at most `99`; `100` is set only after final processing
+succeeds. Collection failure never reports `100`.
 
 ### Inspect and delete collected files
 
@@ -757,6 +774,11 @@ curl -X DELETE http://localhost:8000/assessment
 ```
 
 `GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment`, returns `404` before that directory exists, and returns `409` while collection is running. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
+
+If anonymization fails or a guarded collection is interrupted, listing and
+downloading are blocked with `503` until a successful anonymized retry or an
+explicit `DELETE /assessment`. The persistent guard survives API restarts and
+never exposes the original log bytes.
 
 `GET /collect/status/details` returns `state` (`idle`, `running`, `completed`, or
 `failed`), `progress` (0–100), and `error` (`null` or an object with `code` and
@@ -809,16 +831,30 @@ The health endpoint works from a repository checkout. Collection endpoints invok
 
 ### Sanitization and Data Handling
 
-Secret-manifest removal, private-key redaction, and value anonymization are separate operations:
+Secret-manifest removal, private-key redaction, and application-log
+anonymization are separate operations:
 
-- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`, redacts PEM private-key blocks, and removes files when a key cannot be redacted. It also applies the shared text anonymizer to collected files after collection. `--dry-run` reports private-key and Secret matches without changing files.
-- `src/anonymization.py` may also be run manually against a copied or reviewed directory:
+- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`,
+  redacts PEM private-key blocks, and removes files when a key cannot be redacted.
+  `--dry-run` reports private-key and Secret matches without changing files.
+- `src/anonymization.py --logs-only` processes only application `.log` files
+  under `apps/*/pod-logs`. It uses atomic replacements, creates no backups, and
+  marks the assessment as blocked if processing fails.
+- `src/anonymization.py` can still be run manually for a copied or reviewed
+  directory. Manual directory processing supports optional backups and does not
+  change YAML or JSON files:
 
 ```bash
 python3 src/anonymization.py /app/data/assessment --backup
+python3 src/anonymization.py --logs-only /app/data/assessment
 ```
 
-The anonymizer applies regular expressions for identifiers and contact data, tokens and API keys, certificates and private keys, and common infrastructure or banking fields. `--backup` creates a `.bak` file before each modified file. Regex-based masking is not a guarantee that all sensitive data has been removed.
+When `anonymizeApplicationLogs` is `false`, collection does not run this
+application-log anonymization pass. Independent Secret removal and PEM
+private-key redaction remain active. The anonymizer applies regular expressions
+for identifiers and contact data, tokens and API keys, certificates and private
+keys, and common infrastructure or banking fields. Regex-based masking is not a
+guarantee that all sensitive data has been removed.
 
 ### External AI Artifact Boundary
 
@@ -882,6 +918,8 @@ Useful environment variables are `RELEASE`, `NS`, `CHART_PATH`, `WAIT_TIMEOUT`, 
 | `scalePolicy.maxReplicas` | `1` | Maximum replicas configured by the chart policy |
 | `podEnv.HOME` | `/tmp` | Writable home directory in the container |
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path used by CLI tooling |
+| `podEnv.configurationsServiceUrl` | `http://kubeoptix-configurations:8080` | In-cluster Configurations service base URL |
+| `podEnv.configurationsSettingsTimeoutSeconds` | `5` | `GET /system-settings` timeout |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 | `--tail-lines` | `300` | Maximum pod log lines per pod |
 
@@ -892,6 +930,13 @@ The service-account token is used by the example startup script to run `oc login
 - `oc whoami` fails: authenticate to the intended cluster and verify the current context.
 - Permission errors during collection: grant the service account read access to the required resources and logs; worker-node collection additionally requires node read access.
 - `POST /collect` returns `409`: another collection is running; poll `/collect/status` until it finishes.
+- `POST /collect` returns `503/SETTINGS_UNAVAILABLE`: verify the Configurations
+  service and `/system-settings` endpoint.
+- `POST /collect` returns `503/SETTINGS_INVALID`: verify that
+  `anonymizeApplicationLogs` is present and is a JSON boolean.
+- `/assessment` or `/assessment/download` returns `503` with an anonymization
+  or interruption error: rerun with anonymization enabled or use
+  `DELETE /assessment` to perform explicit cleanup.
 - `GET /assessment` returns `404`: no collection has created `/app/data/assessment` yet.
 - The API reports `run-ocp.sh not found`: the service is running outside the expected `/app` image layout; use the container image or run the wrapper directly from the checkout.
 - Use `run-ocp.sh` for direct collection. `run.sh` is a legacy wrapper and currently references `VENV_DIR` while its declaration is disabled.
