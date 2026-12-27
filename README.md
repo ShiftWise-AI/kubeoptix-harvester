@@ -137,7 +137,7 @@ The main configurable values are exposed through Helm values and command options
 | `scalePolicy.maxReplicas` | `1` | Maximum replicas |
 | `podEnv.HOME` | `/tmp` | Writable home directory |
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path for CLI tooling |
-| `podEnv.configurationsServiceUrl` | `http://kubeoptix-configurations:8080` | Base URL of the Configurations service |
+| `podEnv.configurationsServiceUrl` | `http://configurations-api:8000` | Base URL of the Configurations service |
 | `podEnv.configurationsSettingsTimeoutSeconds` | `5` | Timeout for `GET /system-settings` |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 | `--tail-lines` | `300` | Maximum log lines collected per pod |
@@ -918,7 +918,7 @@ Useful environment variables are `RELEASE`, `NS`, `CHART_PATH`, `WAIT_TIMEOUT`, 
 | `scalePolicy.maxReplicas` | `1` | Maximum replicas configured by the chart policy |
 | `podEnv.HOME` | `/tmp` | Writable home directory in the container |
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path used by CLI tooling |
-| `podEnv.configurationsServiceUrl` | `http://kubeoptix-configurations:8080` | In-cluster Configurations service base URL |
+| `podEnv.configurationsServiceUrl` | `http://configurations-api:8000` | In-cluster Configurations service base URL |
 | `podEnv.configurationsSettingsTimeoutSeconds` | `5` | `GET /system-settings` timeout |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 | `--tail-lines` | `300` | Maximum pod log lines per pod |

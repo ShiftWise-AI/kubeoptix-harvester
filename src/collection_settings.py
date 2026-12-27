@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 import uuid
 
 
-DEFAULT_CONFIGURATIONS_SERVICE_URL = "http://kubeoptix-configurations:8080"
+DEFAULT_CONFIGURATIONS_SERVICE_URL = "http://configurations-api:8000"
 DEFAULT_SETTINGS_TIMEOUT_SECONDS = 5.0
 SETTINGS_UNAVAILABLE = "SETTINGS_UNAVAILABLE"
 SETTINGS_INVALID = "SETTINGS_INVALID"

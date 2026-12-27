@@ -42,7 +42,7 @@ class CollectionSettingsTests(unittest.TestCase):
                     self.assertIs(settings.fetch_log_anonymization_setting(), value)
                 self.assertEqual(
                     request.call_args.args[0].full_url,
-                    "http://kubeoptix-configurations:8080/system-settings",
+                    "http://configurations-api:8000/system-settings",
                 )
 
     def test_missing_non_boolean_and_invalid_json_are_contract_errors(self):
@@ -114,7 +114,7 @@ class CollectionSettingsTests(unittest.TestCase):
             ROOT / "helm/kubeoptix-harvester/templates/statefulset.yaml"
         ).read_text(encoding="utf-8")
         self.assertIn(
-            "configurationsServiceUrl: http://kubeoptix-configurations:8080",
+            "configurationsServiceUrl: http://configurations-api:8000",
             values,
         )
         self.assertIn("CONFIGURATIONS_SERVICE_URL", statefulset)
