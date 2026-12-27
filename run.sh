@@ -22,6 +22,14 @@ fail() {
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$SCRIPT_DIR"
+if [[ "${HARVESTER_SETTINGS_CAPTURED:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
+  HARVESTER_ANONYMIZE_APPLICATION_LOGS="$(
+    python3 "$SCRIPT_DIR/src/collection_settings.py" capture
+  )"
+  export HARVESTER_ANONYMIZE_APPLICATION_LOGS
+  export ENABLE_LOG_ANONYMIZATION="$HARVESTER_ANONYMIZE_APPLICATION_LOGS"
+  export HARVESTER_SETTINGS_CAPTURED=1
+fi
 COLLECT_SCRIPT="$SCRIPT_DIR/collectors/oc_collect_all_namespaces.sh"
 COLLECT_WORKNODES_SCRIPT="$SCRIPT_DIR/collectors/oc_collect_worknodes.sh"
 REMOVE_SECRETS_SCRIPT="$SCRIPT_DIR/collectors/oc_remove_secret_manifests.sh"
@@ -33,6 +41,8 @@ REQUESTED_OUTPUT_DIR=""
 NAMESPACES=""
 TAIL_LINES="300"
 FIXED_OUTPUT_DIR="/app/data/assessment"
+COLLECTION_GUARD_OWNER=0
+COLLECTION_GUARD_TOKEN=""
 
 normalize_output_dir() {
   printf '%s' "$FIXED_OUTPUT_DIR"
@@ -44,6 +54,20 @@ cleanup_sensitive_artifacts_on_exit() {
   if ! bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"; then
     printf 'ERROR: Could not sanitize collected artifacts in %s\n' "$ARTIFACTS_DIR" >&2
     status=1
+  fi
+  if (( COLLECTION_GUARD_OWNER == 1 )); then
+    if (( status == 0 )); then
+      python3 "$SCRIPT_DIR/src/collection_settings.py" complete \
+        "$ARTIFACTS_DIR" --token "$COLLECTION_GUARD_TOKEN"
+    elif [[ "$HARVESTER_ANONYMIZE_APPLICATION_LOGS" == "true" ]]; then
+      python3 "$SCRIPT_DIR/src/collection_settings.py" block \
+        "$ARTIFACTS_DIR" --token "$COLLECTION_GUARD_TOKEN" \
+        --code "COLLECTION_FAILED" \
+        --message "Collection failed before artifacts could be safely released"
+    else
+      python3 "$SCRIPT_DIR/src/collection_settings.py" complete \
+        "$ARTIFACTS_DIR" --token "$COLLECTION_GUARD_TOKEN"
+    fi
   fi
   exit "$status"
 }
@@ -81,6 +105,14 @@ fi
 OUTPUT_DIR="$(normalize_output_dir "$OUTPUT_DIR")"
 mkdir -p "$OUTPUT_DIR"
 ARTIFACTS_DIR="$(cd -- "$OUTPUT_DIR" && pwd)"
+if [[ "${HARVESTER_COLLECTION_GUARD_ACTIVE:-}" != "1" ]]; then
+  COLLECTION_GUARD_TOKEN="$(
+    python3 "$SCRIPT_DIR/src/collection_settings.py" start "$ARTIFACTS_DIR"
+  )"
+  COLLECTION_GUARD_OWNER=1
+  export HARVESTER_COLLECTION_GUARD_ACTIVE=1
+  export HARVESTER_COLLECTION_GUARD_TOKEN="$COLLECTION_GUARD_TOKEN"
+fi
 
 if [[ -n "$REQUESTED_OUTPUT_DIR" && "$REQUESTED_OUTPUT_DIR" != "$FIXED_OUTPUT_DIR" ]]; then
   echo "[WARN] Ignoring custom output directory and using fixed path: $FIXED_OUTPUT_DIR"
@@ -121,6 +153,13 @@ bash "$COLLECT_SCRIPT" "${collect_args[@]}"
 
 echo "[INFO] Step 3/3: sanitizing sensitive artifacts..."
 bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"
+if [[ "$HARVESTER_ANONYMIZE_APPLICATION_LOGS" == "true" ]]; then
+  python3 "$SCRIPT_DIR/src/anonymization.py" --logs-only "$ARTIFACTS_DIR"
+fi
+if (( COLLECTION_GUARD_OWNER == 1 )); then
+  python3 "$SCRIPT_DIR/src/collection_settings.py" complete \
+    "$ARTIFACTS_DIR" --token "$COLLECTION_GUARD_TOKEN"
+fi
 
 trap - EXIT
 printf '\n'

@@ -104,6 +104,7 @@ def files(root):
         for path in root.rglob("*")
         if path.is_file() and not path.is_symlink()
         and not path.relative_to(root).parts[0] == "_collection-metadata"
+        and not path.name.startswith(".kubeoptix-collection-")
     }
 
 
@@ -113,6 +114,8 @@ def artifact_inventory(root):
     inventory = {}
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.is_symlink():
+            continue
+        if path.name.startswith(".kubeoptix-collection-"):
             continue
         relative = str(path.relative_to(root))
         inventory[relative] = path.stat().st_size

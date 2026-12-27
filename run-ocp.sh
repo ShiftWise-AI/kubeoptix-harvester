@@ -22,6 +22,14 @@ fail() {
 }
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${HARVESTER_SETTINGS_CAPTURED:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
+  HARVESTER_ANONYMIZE_APPLICATION_LOGS="$(
+    python3 "$SCRIPT_DIR/src/collection_settings.py" capture
+  )"
+  export HARVESTER_ANONYMIZE_APPLICATION_LOGS
+  export ENABLE_LOG_ANONYMIZATION="$HARVESTER_ANONYMIZE_APPLICATION_LOGS"
+  export HARVESTER_SETTINGS_CAPTURED=1
+fi
 if [[ "${HARVESTER_METADATA_ACTIVE:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
   exec python3 "$SCRIPT_DIR/src/collection_metadata.py" \
     --output-dir /app/data/assessment -- bash "$SCRIPT_DIR/run-ocp.sh" "$@"
@@ -34,6 +42,8 @@ NAMESPACES=""
 TAIL_LINES="300"
 EVIDENCE_DIR=""
 FIXED_OUTPUT_DIR="/app/data/assessment"
+COLLECTION_GUARD_OWNER=0
+COLLECTION_GUARD_TOKEN=""
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || fail "Required command not found: $1"
@@ -45,6 +55,20 @@ cleanup_sensitive_artifacts_on_exit() {
   if ! bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"; then
     printf 'ERROR: Could not sanitize collected artifacts in %s\n' "$ARTIFACTS_DIR" >&2
     status=1
+  fi
+  if (( COLLECTION_GUARD_OWNER == 1 )); then
+    if (( status == 0 )); then
+      python3 "$SCRIPT_DIR/src/collection_settings.py" complete \
+        "$ARTIFACTS_DIR" --token "$COLLECTION_GUARD_TOKEN"
+    elif [[ "$HARVESTER_ANONYMIZE_APPLICATION_LOGS" == "true" ]]; then
+      python3 "$SCRIPT_DIR/src/collection_settings.py" block \
+        "$ARTIFACTS_DIR" --token "$COLLECTION_GUARD_TOKEN" \
+        --code "COLLECTION_FAILED" \
+        --message "Collection failed before artifacts could be safely released"
+    else
+      python3 "$SCRIPT_DIR/src/collection_settings.py" complete \
+        "$ARTIFACTS_DIR" --token "$COLLECTION_GUARD_TOKEN"
+    fi
   fi
   exit "$status"
 }
@@ -80,6 +104,14 @@ mkdir -p "$FIXED_OUTPUT_DIR"
 ARTIFACTS_DIR="$FIXED_OUTPUT_DIR"
 require_cmd oc
 require_cmd python3
+if [[ "${HARVESTER_COLLECTION_GUARD_ACTIVE:-}" != "1" ]]; then
+  COLLECTION_GUARD_TOKEN="$(
+    python3 "$SCRIPT_DIR/src/collection_settings.py" start "$ARTIFACTS_DIR"
+  )"
+  COLLECTION_GUARD_OWNER=1
+  export HARVESTER_COLLECTION_GUARD_ACTIVE=1
+  export HARVESTER_COLLECTION_GUARD_TOKEN="$COLLECTION_GUARD_TOKEN"
+fi
 
 # Remove only legacy artifact roots that should no longer be generated.
 find "/app/data" -mindepth 1 -maxdepth 1 -type d -name 'oc-health-artifacts-*' -exec rm -rf {} +
@@ -122,6 +154,13 @@ echo "[PROGRESS] 90"
 
 echo "[INFO] Step 3/3: sanitizing sensitive artifacts..."
 bash "$REMOVE_SECRETS_SCRIPT" -d "$ARTIFACTS_DIR"
+if [[ "$HARVESTER_ANONYMIZE_APPLICATION_LOGS" == "true" ]]; then
+  python3 "$SCRIPT_DIR/src/anonymization.py" --logs-only "$ARTIFACTS_DIR"
+fi
+if (( COLLECTION_GUARD_OWNER == 1 )); then
+  python3 "$SCRIPT_DIR/src/collection_settings.py" complete \
+    "$ARTIFACTS_DIR" --token "$COLLECTION_GUARD_TOKEN"
+fi
 echo "[PROGRESS] 100"
 
 trap - EXIT

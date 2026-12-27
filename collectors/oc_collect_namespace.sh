@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${HARVESTER_SETTINGS_CAPTURED:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
+  HARVESTER_ANONYMIZE_APPLICATION_LOGS="$(
+    python3 "$SCRIPT_DIR/../src/collection_settings.py" capture
+  )"
+  export HARVESTER_ANONYMIZE_APPLICATION_LOGS
+  export ENABLE_LOG_ANONYMIZATION="$HARVESTER_ANONYMIZE_APPLICATION_LOGS"
+  export HARVESTER_SETTINGS_CAPTURED=1
+fi
 if [[ "${HARVESTER_METADATA_ACTIVE:-}" != "1" && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
-  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
   exec python3 "$SCRIPT_DIR/../src/collection_metadata.py" --entrypoint fixed -- bash "$0" "$@"
 fi
 
@@ -146,6 +154,30 @@ emit_collection_progress() {
 
   local progress=$(( progress_start + (progress_end - progress_start) * local_percent / 100 ))
   printf '\n[PROGRESS] %d\n' "$progress"
+}
+
+COLLECTION_GUARD_OWNER=0
+COLLECTION_GUARD_TOKEN=""
+
+cleanup_collection_guard_on_exit() {
+  local status=$?
+  local root="${ASSESSMENT_OUTPUT_DIR:-/app/data/assessment}"
+  trap - EXIT
+  if (( COLLECTION_GUARD_OWNER == 1 )); then
+    if (( status == 0 )); then
+      python3 "$SCRIPT_DIR/../src/collection_settings.py" complete \
+        "$root" --token "$COLLECTION_GUARD_TOKEN"
+    elif [[ "$HARVESTER_ANONYMIZE_APPLICATION_LOGS" == "true" ]]; then
+      python3 "$SCRIPT_DIR/../src/collection_settings.py" block \
+        "$root" --token "$COLLECTION_GUARD_TOKEN" \
+        --code "COLLECTION_FAILED" \
+        --message "Collection failed before artifacts could be safely released"
+    else
+      python3 "$SCRIPT_DIR/../src/collection_settings.py" complete \
+        "$root" --token "$COLLECTION_GUARD_TOKEN"
+    fi
+  fi
+  exit "$status"
 }
 
 sanitize_name() {
@@ -750,6 +782,16 @@ main() {
 
   local ns_dir="$output_dir/$namespace"
   mkdir -p "$ns_dir"
+  ASSESSMENT_OUTPUT_DIR="$output_dir"
+  if [[ "${HARVESTER_COLLECTION_GUARD_ACTIVE:-}" != "1" ]]; then
+    COLLECTION_GUARD_TOKEN="$(
+      python3 "$script_dir/../src/collection_settings.py" start "$output_dir"
+    )"
+    COLLECTION_GUARD_OWNER=1
+    export HARVESTER_COLLECTION_GUARD_ACTIVE=1
+    export HARVESTER_COLLECTION_GUARD_TOKEN="$COLLECTION_GUARD_TOKEN"
+  fi
+  trap cleanup_collection_guard_on_exit EXIT
   bash "$sanitizer_script" -d "$ns_dir"
 
   log "Starting simplified collection for namespace=$namespace"
@@ -837,6 +879,14 @@ main() {
   python3 "$quantum_script" "${quantum_args[@]}" || quantum_status=$?
   [[ "$quantum_status" -eq 0 || "$quantum_status" -eq 2 ]] \
     || fail "TLS evidence collection failed with exit code $quantum_status"
+  if [[ "$HARVESTER_ANONYMIZE_APPLICATION_LOGS" == "true" ]]; then
+    python3 "$script_dir/../src/anonymization.py" --logs-only "$output_dir"
+  fi
+  if (( COLLECTION_GUARD_OWNER == 1 )); then
+    python3 "$script_dir/../src/collection_settings.py" complete \
+      "$output_dir" --token "$COLLECTION_GUARD_TOKEN"
+  fi
+  trap - EXIT
   emit_collection_progress 100
 
   if [[ "$storage_status" -eq 2 || "$autoscaling_status" -eq 2 || "$network_status" -eq 2 || "$security_status" -eq 2 || "$rbac_status" -eq 2 || "$log_status" -eq 2 || "$quantum_status" -eq 2 ]]; then

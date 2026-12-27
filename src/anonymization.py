@@ -6,8 +6,11 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Iterable
+
+from collection_settings import block_collection_guard, clear_collection_block
 
 
 EMAIL_REDACTED = "<EMAIL_REDACTED>"
@@ -274,7 +277,31 @@ def show_progress(message, current, total):
     sys.stdout.flush()
 
 
-def process_file(file_path: str | Path, backup: bool = False) -> str:
+def _write_atomic(file_path: Path, content: str) -> None:
+    mode = file_path.stat().st_mode & 0o777
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{file_path.name}.",
+        dir=file_path.parent,
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as destination:
+            destination.write(content)
+            destination.flush()
+            os.fsync(destination.fileno())
+        temporary_path.chmod(mode)
+        os.replace(temporary_path, file_path)
+    except BaseException:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
+def process_file(
+    file_path: str | Path,
+    backup: bool = False,
+    *,
+    strict: bool = False,
+) -> str:
     file_path = Path(file_path)
     try:
         if file_path.suffix.lower() in {".yaml", ".yml", ".json"}:
@@ -284,9 +311,11 @@ def process_file(file_path: str | Path, backup: bool = False) -> str:
             raw_data = file.read()
 
         if b"\x00" in raw_data:
+            if strict:
+                raise RuntimeError(f"could not anonymize binary file {file_path}")
             return "[SKIPPED] binary file"
 
-        content = raw_data.decode("utf-8", errors="ignore")
+        content = raw_data.decode("utf-8")
 
         new_content, found = mask_sensitive_data(content)
 
@@ -294,18 +323,24 @@ def process_file(file_path: str | Path, backup: bool = False) -> str:
             if backup:
                 shutil.copy2(file_path, f"{file_path}.bak")
 
-            with open(file_path, "w", encoding="utf-8") as file:
-                file.write(new_content)
+            _write_atomic(file_path, new_content)
 
             return f"[MODIFIED] {file_path}"
 
         return f"[UNCHANGED] {file_path}"
 
     except (OSError, UnicodeDecodeError) as exc:
+        if strict:
+            raise RuntimeError(f"could not anonymize {file_path}: {exc}") from exc
         return f"[ERROR] {file_path}: {exc}"
 
 
-def process_directory(directory: str | Path, backup: bool = False) -> None:
+def process_directory(
+    directory: str | Path,
+    backup: bool = False,
+    *,
+    strict: bool = False,
+) -> int:
     files = []
     for root, _, file_names in os.walk(directory):
         for file_name in file_names:
@@ -318,18 +353,55 @@ def process_directory(directory: str | Path, backup: bool = False) -> None:
         show_progress("No files found", 0, 0)
         sys.stdout.write("\n")
         sys.stdout.flush()
-        return
+        return 0
 
+    failures = 0
     for index, file_path in enumerate(files, start=1):
         show_progress("Processing files", index, total)
-        status = process_file(file_path, backup)
+        status = process_file(file_path, backup, strict=strict)
+        if status.startswith("[ERROR]"):
+            failures += 1
         show_progress(status, index, total)
 
     sys.stdout.write("\n")
     sys.stdout.flush()
+    return failures
 
 
-def main() -> None:
+def is_application_log(root: Path, path: Path) -> bool:
+    relative = path.relative_to(root)
+    parts = relative.parts
+    return path.suffix.lower() == ".log" and any(
+        part == "apps"
+        and index + 2 < len(parts)
+        and parts[index + 2] == "pod-logs"
+        for index, part in enumerate(parts)
+    )
+
+
+def anonymize_application_logs(directory: str | Path) -> int:
+    root = Path(directory)
+    logs = sorted(
+        path
+        for path in root.rglob("*.log")
+        if path.is_file()
+        and not path.is_symlink()
+        and is_application_log(root, path)
+    )
+    try:
+        for path in logs:
+            process_file(path, strict=True)
+    except RuntimeError as exc:
+        block_collection_guard(
+            root,
+            "ANONYMIZATION_FAILED",
+            "Application log anonymization failed; clean assessment data before retrying",
+        )
+        raise
+    return len(logs)
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(
         description="Remove sensitive information from files in the provided directory."
     )
@@ -344,6 +416,11 @@ def main() -> None:
         action="store_true",
         help="Create a .bak file before modifying"
     )
+    parser.add_argument(
+        "--logs-only",
+        action="store_true",
+        help="Process only application logs under apps/*/pod-logs",
+    )
 
     args = parser.parse_args()
 
@@ -351,10 +428,26 @@ def main() -> None:
 
     if not directory.exists():
         sys.stderr.write(f"Directory not found: {directory}\n")
-        return
+        return 1
 
-    process_directory(directory, args.backup)
+    if args.logs_only:
+        if args.backup:
+            parser.error("--backup is not allowed with --logs-only")
+        try:
+            count = anonymize_application_logs(directory)
+        except RuntimeError as exc:
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 1
+        clear_collection_block(directory)
+        print(f"[INFO] Application logs anonymized: {count}")
+        return 0
+
+    try:
+        return 1 if process_directory(directory, args.backup, strict=True) else 0
+    except RuntimeError as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

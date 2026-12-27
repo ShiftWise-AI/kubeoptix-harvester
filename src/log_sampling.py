@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -10,7 +11,13 @@ import sys
 import uuid
 
 from network_isolation import now
-from anonymization import mask_sensitive_data
+from anonymization import anonymize_application_logs, mask_sensitive_data
+from collection_settings import (
+    block_collection_guard,
+    captured_setting,
+    complete_collection_guard,
+    start_collection_guard,
+)
 
 LEVELS = {
     "TRACE": "TRACE", "DEBUG": "DEBUG", "INFO": "INFO", "NOTICE": "INFO",
@@ -133,11 +140,11 @@ def collect_container(namespace, pod, container, tail_lines, previous, out_file)
     if code:
         status, reason = failure_reason(stderr)
         return {**entry, "status": status, "reason": reason}
-    text = redact(stdout)
-    if not text.strip():
+    if not stdout.strip():
         return {**entry, "status": "empty", "reason": "no_log_output"}
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.write_text(text, encoding="utf-8")
+    out_file.write_text(stdout, encoding="utf-8")
+    text = redact(stdout)
     return {**entry, "status": "collected", "reason": None, "artifact": str(out_file),
             **analyze(text, tail_lines)}
 
@@ -230,14 +237,34 @@ def main():
         parser.error("invalid namespace")
     if args.tail_lines < 1:
         parser.error("--tail-lines must be positive")
+    anonymize_logs = captured_setting()
+    guard_owner = os.environ.get("HARVESTER_COLLECTION_GUARD_ACTIVE") != "1"
+    guard_token = start_collection_guard(args.output_dir) if guard_owner else None
+    if guard_owner:
+        os.environ["HARVESTER_COLLECTION_GUARD_ACTIVE"] = "1"
+        os.environ["HARVESTER_COLLECTION_GUARD_TOKEN"] = guard_token or ""
     try:
         report, ns_dir = collect(args.namespace, args.output_dir, args.tail_lines)
         path = ns_dir / "resources" / "log-sampling" / f"run-{uuid.uuid4().hex}" / "summary.json"
         path.parent.mkdir(parents=True, exist_ok=False)
         path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        if anonymize_logs:
+            anonymize_application_logs(args.output_dir)
     except OSError as exc:
+        if anonymize_logs and guard_owner:
+            block_collection_guard(
+                args.output_dir,
+                "COLLECTION_FAILED",
+                "Log collection failed before application logs were safely anonymized",
+                guard_token,
+            )
         print(f"ERROR: Log sampling failed: {exc}", file=sys.stderr)
         return 1
+    except RuntimeError as exc:
+        print(f"ERROR: Log sampling failed: {exc}", file=sys.stderr)
+        return 1
+    if guard_owner:
+        complete_collection_guard(args.output_dir, guard_token)
     if report["status"] in ("failed", "partial"):
         print(f"ERROR: Log sampling {report['status']}: {report['reason']}", file=sys.stderr)
         return 2
