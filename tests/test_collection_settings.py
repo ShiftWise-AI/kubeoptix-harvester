@@ -4,7 +4,6 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
-from urllib.error import HTTPError, URLError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,14 +20,24 @@ class Response:
         self.payload = payload
         self.status = status
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_value, traceback):
-        return False
-
     def read(self, size: int) -> bytes:
         return self.payload[:size]
+
+
+class Connection:
+    def __init__(self, response: Response):
+        self.response = response
+
+    def request(self, method: str, path: str, headers: dict[str, str]) -> None:
+        self.method = method
+        self.path = path
+        self.headers = headers
+
+    def getresponse(self) -> Response:
+        return self.response
+
+    def close(self) -> None:
+        pass
 
 
 class CollectionSettingsTests(unittest.TestCase):
@@ -48,12 +57,18 @@ class CollectionSettingsTests(unittest.TestCase):
                 response = Response(json.dumps({
                     "anonymizeApplicationLogs": value,
                 }).encode())
-                with mock.patch.object(settings, "urlopen", return_value=response) as request:
+                connection = Connection(response)
+                with mock.patch.object(
+                    settings.http.client,
+                    "HTTPConnection",
+                    return_value=connection,
+                ) as connection_factory:
                     self.assertIs(settings.fetch_log_anonymization_setting(), value)
                 self.assertEqual(
-                    request.call_args.args[0].full_url,
-                    "http://configurations-api:8000/system-settings",
+                    connection_factory.call_args.args,
+                    ("configurations-api", 8000),
                 )
+                self.assertEqual(connection.path, "/system-settings")
 
     def test_missing_non_boolean_and_invalid_json_are_contract_errors(self):
         responses = (
@@ -65,35 +80,36 @@ class CollectionSettingsTests(unittest.TestCase):
         for payload in responses:
             with self.subTest(payload=payload):
                 with mock.patch.object(
-                    settings,
-                    "urlopen",
-                    return_value=Response(payload),
+                    settings.http.client,
+                    "HTTPConnection",
+                    return_value=Connection(Response(payload)),
                 ):
                     with self.assertRaises(settings.SettingsInvalidError) as context:
                         settings.fetch_log_anonymization_setting()
                 self.assertEqual(context.exception.code, settings.SETTINGS_INVALID)
 
     def test_unavailable_timeout_and_404_are_unavailable(self):
-        failures = (
-            URLError("unavailable"),
-            TimeoutError("timeout"),
-            HTTPError(
-                "http://configurations/system-settings",
-                404,
-                "not found",
-                {},
-                None,
-            ),
-        )
-        for failure in failures:
+        for failure in (TimeoutError("timeout"), OSError("unavailable")):
             with self.subTest(failure=type(failure).__name__):
-                with mock.patch.object(settings, "urlopen", side_effect=failure):
+                with mock.patch.object(
+                    settings.http.client,
+                    "HTTPConnection",
+                    side_effect=failure,
+                ):
                     with self.assertRaises(settings.SettingsUnavailableError) as context:
                         settings.fetch_log_anonymization_setting()
                 self.assertEqual(
                     context.exception.code,
                     settings.SETTINGS_UNAVAILABLE,
                 )
+        with mock.patch.object(
+            settings.http.client,
+            "HTTPConnection",
+            return_value=Connection(Response(b"{}", status=404)),
+        ):
+            with self.assertRaises(settings.SettingsUnavailableError) as context:
+                settings.fetch_log_anonymization_setting()
+        self.assertEqual(context.exception.code, settings.SETTINGS_UNAVAILABLE)
 
     def test_guard_survives_and_can_be_cleared(self):
         with tempfile.TemporaryDirectory() as tmp:

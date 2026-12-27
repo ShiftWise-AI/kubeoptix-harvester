@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
 from pathlib import Path
 import sys
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 import uuid
 
 
@@ -40,6 +39,8 @@ def settings_endpoint(base_url: str | None = None) -> str:
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
     ):
         raise SettingsUnavailableError("Configurations service URL is invalid")
     if configured.endswith("/system-settings"):
@@ -62,21 +63,33 @@ def settings_timeout_seconds() -> float:
 
 
 def fetch_log_anonymization_setting() -> bool:
-    endpoint = settings_endpoint()
-    request = Request(
-        endpoint,
-        headers={"Accept": "application/json"},
-        method="GET",
+    endpoint = urlsplit(settings_endpoint())
+    connection_type = (
+        http.client.HTTPSConnection
+        if endpoint.scheme == "https"
+        else http.client.HTTPConnection
     )
+    connection: http.client.HTTPConnection | None = None
     try:
-        with urlopen(request, timeout=settings_timeout_seconds()) as response:
-            if response.status != 200:
-                raise SettingsUnavailableError("Configurations service is unavailable")
-            payload = response.read(1_048_577)
-    except HTTPError as exc:
+        connection = connection_type(
+            endpoint.hostname,
+            endpoint.port,
+            timeout=settings_timeout_seconds(),
+        )
+        connection.request(
+            "GET",
+            endpoint.path or "/",
+            headers={"Accept": "application/json"},
+        )
+        response = connection.getresponse()
+        if response.status != 200:
+            raise SettingsUnavailableError("Configurations service is unavailable")
+        payload = response.read(1_048_577)
+    except (http.client.HTTPException, TimeoutError, OSError) as exc:
         raise SettingsUnavailableError("Configurations service is unavailable") from exc
-    except (URLError, TimeoutError, OSError) as exc:
-        raise SettingsUnavailableError("Configurations service is unavailable") from exc
+    finally:
+        if connection is not None:
+            connection.close()
 
     if len(payload) > 1_048_576:
         raise SettingsInvalidError("Configurations response is invalid")
