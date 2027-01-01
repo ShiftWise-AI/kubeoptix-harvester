@@ -167,6 +167,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("for attempt in 1 2 3; do", workflow)
         self.assertIn("if go mod download; then", workflow)
 
+    def test_operator_checkout_has_full_history(self):
+        workflow = (Path(__file__).resolve().parents[1] /
+                    ".github/workflows/ci-release.yml").read_text()
+        checkout = workflow.split("- name: Check out Operator develop for the grouped update PR\n", 1)[1]
+        checkout = checkout.split("\n      - ", 1)[0]
+        self.assertIn("repository: ShiftWise-AI/kubeoptix-operator", checkout)
+        self.assertIn("ref: develop", checkout)
+        self.assertIn("fetch-depth: 0", checkout)
+
     def test_workflow_installs_dependencies_before_tests(self):
         workflow = (Path(__file__).resolve().parents[1] /
                     ".github/workflows/ci-release.yml").read_text()
