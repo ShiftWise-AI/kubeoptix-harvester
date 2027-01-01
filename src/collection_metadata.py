@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run a collection and record a sanitized, per-artifact provenance manifest."""
 
+from __future__ import annotations
+
 import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -8,10 +10,83 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+from typing import Any
 import uuid
+
+
+DEFAULT_RETENTION_HOURS = 24
+
+
+def retention_hours():
+    value = os.environ.get("HARVESTER_RETENTION_HOURS", str(DEFAULT_RETENTION_HOURS))
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise RuntimeError(
+            f"HARVESTER_RETENTION_HOURS must be a positive integer: {value}"
+        )
+    return int(value)
+
+
+def apply_artifact_retention(root, protected_manifest, now=None, hours=None):
+    """Keep the current metadata manifest and remove only expired run snapshots."""
+    root = root.resolve()
+    if now is None:
+        now = datetime.now(timezone.utc)
+    if hours is None:
+        hours = retention_hours()
+    cutoff = now - timedelta(hours=hours)
+    deleted = []
+
+    protected_manifest = protected_manifest.resolve()
+    metadata_root = root / "_collection-metadata"
+    if metadata_root.is_dir():
+        for manifest_dir in sorted(metadata_root.glob("run-*")):
+            if (not manifest_dir.is_dir() or manifest_dir.is_symlink()
+                    or manifest_dir.resolve() == protected_manifest.parent):
+                continue
+            try:
+                manifest_dir.resolve().relative_to(metadata_root.resolve())
+            except ValueError:
+                continue
+            shutil.rmtree(manifest_dir)
+            deleted.append(str(manifest_dir.relative_to(root)))
+
+    protected_run_dirs = set()
+    try:
+        manifest = json.loads(protected_manifest.read_text(encoding="utf-8"))
+        for artifact in manifest.get("artifacts", []):
+            path = artifact.get("path")
+            if not isinstance(path, str):
+                continue
+            parts = Path(path).parts
+            for index, part in enumerate(parts):
+                if part.startswith("run-"):
+                    protected_run_dirs.add(root.joinpath(*parts[:index + 1]).resolve())
+                    break
+    except (OSError, json.JSONDecodeError, AttributeError) as exc:
+        raise RuntimeError(f"could not read current collection manifest: {exc}") from exc
+
+    for run_dir in sorted(root.rglob("run-*")):
+        if not run_dir.is_dir() or run_dir.is_symlink():
+            continue
+        try:
+            run_dir.resolve().relative_to(root)
+        except ValueError:
+            continue
+        if run_dir.resolve() in protected_run_dirs:
+            continue
+        if run_dir.resolve() == protected_manifest.parent:
+            continue
+        modified = datetime.fromtimestamp(run_dir.stat().st_mtime, tz=timezone.utc)
+        if modified < cutoff:
+            shutil.rmtree(run_dir)
+            deleted.append(str(run_dir.relative_to(root)))
+
+    return {"retention_hours": hours, "deleted": deleted,
+            "protected_manifest": str(protected_manifest.relative_to(root))}
 
 
 def timestamp():
@@ -29,6 +104,135 @@ def files(root):
         for path in root.rglob("*")
         if path.is_file() and not path.is_symlink()
         and not path.relative_to(root).parts[0] == "_collection-metadata"
+        and not path.name.startswith(".kubeoptix-collection-")
+    }
+
+
+def artifact_inventory(root):
+    """Measure the regular files and bytes persisted under a collection root."""
+    root = root.resolve()
+    inventory = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        if path.name.startswith(".kubeoptix-collection-"):
+            continue
+        relative = str(path.relative_to(root))
+        inventory[relative] = path.stat().st_size
+    return inventory
+
+
+def artifact_category(relative_path):
+    parts = Path(relative_path).parts
+    if parts and parts[0] == "_collection-metadata":
+        return "collection_metadata"
+    if len(parts) > 1 and parts[0] == "_cluster":
+        return "cluster_inventory"
+    if len(parts) > 3 and parts[1] == "resources":
+        if "packagemanifests.packages.operators.coreos.com" in parts:
+            return "package_catalog"
+        if parts[2] in (
+            "capacity",
+            "storage",
+            "autoscaling",
+            "network-isolation",
+            "security-context",
+            "log-sampling",
+        ):
+            return "specialized_inventory"
+        if "events.events.k8s.io" in parts:
+            return "duplicate_events"
+    if len(parts) > 3 and parts[1] == "apps":
+        return "namespace_application"
+    if len(parts) > 2 and parts[1] == "resources":
+        if "controllerrevisions.apps" in parts:
+            return "excluded_scope"
+        if "ingresses.networking.k8s.io" in parts:
+            return "excluded_scope"
+        if "buildconfigs.build.openshift.io" in parts:
+            return "excluded_scope"
+        if "builds.build.openshift.io" in parts:
+            return "excluded_scope"
+        if "imagestreams.image.openshift.io" in parts:
+            return "excluded_scope"
+        if "imagestreamtags.image.openshift.io" in parts:
+            return "excluded_scope"
+        if "imagetags.image.openshift.io" in parts:
+            return "excluded_scope"
+        if "roles.authorization.openshift.io" in parts:
+            return "excluded_scope"
+        if "rolebindings.authorization.openshift.io" in parts:
+            return "excluded_scope"
+        if "packagemanifests.packages.operators.coreos.com" in parts:
+            return "package_catalog"
+        if "events.events.k8s.io" in parts:
+            return "duplicate_events"
+        if len(parts) > 3 and parts[1] == "resources":
+            return "namespace_resource"
+    if parts and parts[0] == "worknodes":
+        return "required_worknodes"
+    return "other"
+
+
+def measure_collection_reduction(before_root, after_root, required_paths=()):
+    """Compare two deterministic collection fixtures and protect required artifacts."""
+    before = artifact_inventory(before_root)
+    after = artifact_inventory(after_root)
+    before_paths = set(before)
+    after_paths = set(after)
+    removed = sorted(before_paths - after_paths)
+    added = sorted(after_paths - before_paths)
+    preserved = sorted(before_paths & after_paths)
+    required = tuple(required_paths)
+    lost_required = sorted(
+        path for path in required
+        if path not in after_paths
+    )
+    categories = {}
+    for path in sorted(before_paths | after_paths):
+        category = artifact_category(path)
+        totals = categories.setdefault(category, {
+            "before_files": 0,
+            "before_bytes": 0,
+            "after_files": 0,
+            "after_bytes": 0,
+            "removed_files": [],
+            "preserved_files": [],
+        })
+        if path in before:
+            totals["before_files"] += 1
+            totals["before_bytes"] += before[path]
+        if path in after:
+            totals["after_files"] += 1
+            totals["after_bytes"] += after[path]
+        if path in removed:
+            totals["removed_files"].append(path)
+        elif path in preserved:
+            totals["preserved_files"].append(path)
+    before_bytes = sum(before.values())
+    after_bytes = sum(after.values())
+    return {
+        "before": {"files": len(before), "bytes": before_bytes},
+        "after": {"files": len(after), "bytes": after_bytes},
+        "reduction": {
+            "files": len(before) - len(after),
+            "bytes": before_bytes - after_bytes,
+            "files_percent": (100.0 * (len(before) - len(after)) / len(before)
+                              if before else 0.0),
+            "bytes_percent": (100.0 * (before_bytes - after_bytes) / before_bytes
+                              if before_bytes else 0.0),
+        },
+        "removed": removed,
+        "added": added,
+        "preserved": preserved,
+        "deduplicated": sorted(
+            path for path in removed
+            if artifact_category(path) in ("duplicate_events", "namespace_resource")
+        ),
+        "required": list(required),
+        "lost_required": lost_required,
+        "required_preserved": not lost_required,
+        "categories": categories,
     }
 
 
@@ -40,11 +244,15 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def source_status(result, named_object=False):
+def source_status(result, named_object=False, previous_logs=False):
     if result.returncode:
         error = result.stderr.decode("utf-8", errors="replace")
         if re.search(r"\b(forbidden|unauthorized)\b", error, re.I):
             return "not_authorized"
+        if previous_logs and re.search(
+            r"previous terminated container .+ in pod .+ not found", error, re.I
+        ):
+            return "not_available"
         if named_object and re.search(r"\b(notfound|not found)\b", error, re.I):
             return "absent"
         if re.search(r"server (?:doesn't|does not) have a resource type", error, re.I):
@@ -71,7 +279,10 @@ def proxy():
     name = None
     if len(args) > 2 and args[0] == "get" and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", args[2]):
         name = args[2]
-    status = source_status(result, bool(name or (resource and "/" in resource)))
+    status = source_status(
+        result, bool(name or (resource and "/" in resource)),
+        bool(args and args[0] == "logs" and "--previous" in args),
+    )
     if status == "not_authorized":
         sys.stderr.buffer.write(b"Forbidden or Unauthorized\n")
     else:
@@ -154,6 +365,7 @@ def producer(path):
     parts = Path(path).parts
     collectors = {
         "capacity": "src/capacity_inventory.py",
+        "storage": "src/storage_inventory.py",
         "autoscaling": "src/autoscaling_inventory.py",
         "network-isolation": "src/network_isolation.py",
         "security-context": "src/security_context.py",
@@ -194,6 +406,101 @@ def deduplication(artifacts):
     return conflicts
 
 
+def deduplicate_collection_artifacts(root):
+    """Remove producer copies that are redundant or non-canonical."""
+    root = root.resolve()
+    removed_events = []
+
+    for event_dir in sorted(root.glob("*/resources/events.events.k8s.io")):
+        try:
+            event_dir.resolve().relative_to(root)
+        except ValueError:
+            continue
+        if event_dir.is_symlink():
+            event_dir.unlink()
+        elif event_dir.is_dir():
+            shutil.rmtree(event_dir)
+        removed_events.append(str(event_dir.relative_to(root)))
+
+    grouped = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            rel = str(path.relative_to(root))
+            identity = artifact_identity(rel)
+        except ValueError:
+            continue
+        if identity:
+            key, origin = identity
+            grouped.setdefault(key, []).append((origin, path))
+
+    objects = []
+    for (namespace, kind, name), entries in sorted(grouped.items()):
+        app_entries = [(origin, path) for origin, path in entries if origin == "apps"]
+        resource_entries = [(origin, path) for origin, path in entries if origin == "resources"]
+        if not app_entries or not resource_entries:
+            continue
+
+        redundant = []
+        for _, resource_path in resource_entries:
+            resource_checksum = sha256(resource_path)
+            for _, app_path in app_entries:
+                if sha256(app_path) == resource_checksum:
+                    redundant.append((app_path, resource_path))
+                    break
+
+        for app_path, resource_path in redundant:
+            app_rel = str(app_path.relative_to(root))
+            resource_rel = str(resource_path.relative_to(root))
+            resource_path.unlink()
+            objects.append({
+                "namespace": namespace,
+                "resource": kind,
+                "name": name,
+                "selected": app_rel,
+                "origins": [
+                    {"path": app_rel, "sha256": sha256(app_path)},
+                    {"path": resource_rel, "sha256": sha256(app_path)},
+                ],
+                "conflict": False,
+                "removed": [resource_rel],
+            })
+
+    return {"removed_events": removed_events, "objects": objects}
+
+
+def merge_deduplication_reports(conflicts, removed):
+    merged = {}
+    for report in conflicts:
+        key = (report["namespace"], report["resource"], report["name"])
+        merged[key] = report
+    for report in removed:
+        key = (report["namespace"], report["resource"], report["name"])
+        if key not in merged:
+            merged[key] = report
+    return [merged[key] for key in sorted(merged)]
+
+
+def tls_probe_failed(root, artifacts):
+    for artifact in artifacts:
+        path = artifact.get("path")
+        if not isinstance(path, str) or "/quantum-metadata/" not in path:
+            continue
+        evidence_path = root / path
+        try:
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        summary = evidence.get("tls_probe_summary")
+        if isinstance(summary, dict) and (
+            summary.get("status") == "incomplete"
+            or (isinstance(summary.get("failed"), int) and summary["failed"] > 0)
+        ):
+            return True
+    return False
+
+
 def collection_scope(command, artifacts):
     namespaces = []
     for flag in ("--namespaces", "--namespace", "-n"):
@@ -228,6 +535,43 @@ def collection_scope(command, artifacts):
                               or "--evidence-file" in command else "not_configured"),
         "expected_artifacts": expected,
     }
+
+
+def classify_collection_status(
+    exit_code: int,
+    events: list[dict[str, Any]],
+    scope: dict[str, Any],
+) -> tuple[str, list[str]]:
+    reasons = []
+    if exit_code not in (0, 2):
+        reasons.append("exit_code_failed")
+    elif exit_code == 2:
+        reasons.append("exit_code_incomplete")
+    if scope.get("tls_probe_failed"):
+        if "tls_probe_failed" not in reasons:
+            reasons.append("tls_probe_failed")
+
+    for event in events:
+        status = event["status"]
+        if status == "failed":
+            if "source_failed" not in reasons:
+                reasons.append("source_failed")
+        elif status == "not_authorized":
+            if "source_not_authorized" not in reasons:
+                reasons.append("source_not_authorized")
+        elif status == "not_available" and event["command"] == "oc logs":
+            if "previous_logs_not_available" not in reasons:
+                reasons.append("previous_logs_not_available")
+
+    if any(item["status"] == "not_collected"
+           for item in scope["expected_artifacts"]):
+        reasons.append("missing_expected_artifacts")
+
+    if reasons and exit_code not in (0, 2):
+        return "failed", reasons
+    if reasons:
+        return "incomplete", reasons
+    return "collected", []
 
 
 def run_collection(root, command):
@@ -289,15 +633,10 @@ def run_collection(root, command):
             ).items()}
 
     end = timestamp()
+    producer_deduplication = deduplicate_collection_artifacts(root)
     after = files(root)
     expires = (datetime.fromisoformat(end.replace("Z", "+00:00")) + timedelta(hours=24))
     expires_at = expires.isoformat(timespec="microseconds").replace("+00:00", "Z")
-    incomplete = result.returncode != 0 or any(
-        event["status"] in ("failed", "not_authorized") for event in events
-    )
-    run_status = "failed" if result.returncode not in (0, 2) else (
-        "incomplete" if incomplete else "collected"
-    )
     artifact_sources = {
         event["artifact_path"]: index for index, event in enumerate(events)
         if "artifact_path" in event
@@ -331,6 +670,13 @@ def run_collection(root, command):
             "collection_status": (events[source_index]["status"] if source_index is not None
                                   else "unknown"),
         })
+    scope = collection_scope(command, artifacts)
+    scope["tls_probe_failed"] = tls_probe_failed(root, artifacts)
+    run_status, status_reasons = classify_collection_status(
+        result.returncode,
+        events,
+        scope,
+    )
     run_id = uuid.uuid4().hex
     manifest = {
         "schema_version": 1, "run_id": run_id, "collected_at": end,
@@ -340,17 +686,36 @@ def run_collection(root, command):
         "client_version": client_version, "client_version_status": version_status,
         "freshness": {"observed_at": end, "expires_at": expires_at},
         "collection_status": run_status,
+        "collection_status_reasons": status_reasons,
         "exit_code": result.returncode,
         "sources": events, "artifacts": artifacts,
-        "scope": collection_scope(command, artifacts),
+        "scope": scope,
         "deduplication": {"precedence": ["apps", "resources"],
-                          "objects": deduplication(artifacts)},
+                          "objects": merge_deduplication_reports(
+                              deduplication(artifacts),
+                              producer_deduplication["objects"],
+                          ),
+                          "removed_events": producer_deduplication["removed_events"]},
     }
     manifest_dir = root / "_collection-metadata" / ("run-" + run_id)
     manifest_dir.mkdir(parents=True)
     (manifest_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    try:
+        retention = apply_artifact_retention(
+            root,
+            manifest_dir / "manifest.json",
+            now=datetime.fromisoformat(end.replace("Z", "+00:00")),
+        )
+        print(
+            "[INFO] Artifact retention: "
+            f"{len(retention['deleted'])} expired artifact(s) removed",
+            file=sys.stderr,
+            flush=True,
+        )
+    except (OSError, RuntimeError) as exc:
+        raise RuntimeError(f"artifact retention failed: {exc}") from exc
     print(f"[INFO] Collection metadata: {manifest_dir / 'manifest.json'}", file=sys.stderr, flush=True)
     return result.returncode
 

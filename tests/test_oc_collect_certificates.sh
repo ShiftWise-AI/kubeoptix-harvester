@@ -5,6 +5,9 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 COLLECTOR="$ROOT/collectors/oc_collect_certificates.sh"
 FIXTURE_DIR="$(mktemp -d)"
 export FIXTURE_DIR
+export HARVESTER_SETTINGS_CAPTURED=1
+export HARVESTER_ANONYMIZE_APPLICATION_LOGS=false
+export ENABLE_LOG_ANONYMIZATION=false
 trap 'rm -rf -- "$FIXTURE_DIR"' EXIT
 
 fail() {
@@ -101,12 +104,16 @@ cp "$ROOT/collectors/oc_collect_certificates.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/collectors/oc_remove_secret_manifests.sh" "$FIXTURE_DIR/collectors/"
 cp "$ROOT/src/quantum_metadata.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/capacity_inventory.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/storage_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/autoscaling_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/network_isolation.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/security_context.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/rbac_inventory.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/certificate_assessment.py" "$FIXTURE_DIR/src/"
 cp "$ROOT/src/collection_metadata.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/collection_settings.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/log_sampling.py" "$FIXTURE_DIR/src/"
+cp "$ROOT/src/anonymization.py" "$FIXTURE_DIR/src/"
 export HARVESTER_METADATA_ACTIVE=1
 jq -n '{items: [{
   kind: "Pod", apiVersion: "v1",
@@ -150,6 +157,11 @@ set -euo pipefail
 if [[ "$*" == "whoami" ]]; then
   exit 0
 fi
+if [[ "$#" == 8 && "$1" == logs && "$2" == app-pod && "$3" == -n &&
+      "$5" == -c && "$6" == web && "$7" == --timestamps && "$8" == --tail=300 ]]; then
+  printf '2026-01-02T03:04:05Z INFO started\n'
+  exit 0
+fi
 if [[ "$*" == "api-resources -o name" ]]; then
   printf '%s\n' networkpolicies.networking.k8s.io securitycontextconstraints.security.openshift.io
   exit 0
@@ -181,6 +193,15 @@ if [[ "$*" == "get roles.rbac.authorization.k8s.io --all-namespaces -o json" ||
   printf '{"items":[]}\n'
   exit 0
 fi
+if [[ "$#" == 4 && "$1" == get && "$3" == -o && "$4" == json ]]; then
+  case "$2" in
+    persistentvolumes|storageclasses.storage.k8s.io|volumeattachments.storage.k8s.io|\
+    csidrivers.storage.k8s.io|volumesnapshotcontents.snapshot.storage.k8s.io)
+      printf '{"items":[]}\n'
+      exit 0
+      ;;
+  esac
+fi
 [[ "$#" == 6 && "$1" == get && "$3" == -n && "$5" == -o ]] \
   || { echo "Unexpected oc arguments: $*" >&2; exit 1; }
 case "$6" in
@@ -197,7 +218,9 @@ case "$6" in
       roles.rbac.authorization.k8s.io|rolebindings.rbac.authorization.k8s.io|serviceaccounts|\
       deployments.apps|statefulsets.apps|daemonsets.apps|replicasets.apps|\
       replicationcontrollers|jobs.batch|cronjobs.batch|poddisruptionbudgets.policy|\
-      verticalpodautoscalers.autoscaling.k8s.io|deploymentconfigs.apps.openshift.io)
+      verticalpodautoscalers.autoscaling.k8s.io|deploymentconfigs.apps.openshift.io|\
+      persistentvolumeclaims|volumesnapshots.snapshot.storage.k8s.io|\
+      backups.velero.io|restores.velero.io)
         printf '{"items":[]}\n'
         exit 0
         ;;
@@ -230,12 +253,21 @@ esac
 EOF
 chmod +x "$FIXTURE_DIR/bin/oc"
 
-bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
-  --namespaces "app-a app-b" > "$FIXTURE_DIR/integrated.log" 2> "$FIXTURE_DIR/integrated-errors" \
-  || fail "Failed TLS probes must not fail the collection"
+if bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
+  --namespaces "app-a app-b" > "$FIXTURE_DIR/integrated.log" 2> "$FIXTURE_DIR/integrated-errors"; then
+  fail "Failed TLS probes must return incomplete status"
+else
+  integrated_status=$?
+  [[ "$integrated_status" -eq 2 ]] || fail "Failed TLS probes must return exit 2"
+fi
 grep -q 'WARNING: one or more TLS probes failed' "$FIXTURE_DIR/integrated-errors" \
   || fail "Missing TLS probe warning"
 for namespace in app-a app-b; do
+  log_summary="$(find "$FIXTURE_DIR/integrated/$namespace/resources/log-sampling" -name summary.json)"
+  jq -e --arg namespace "$namespace" \
+    '.namespace == $namespace and .status == "collected" and
+     .pods[0].containers[0].status == "collected"' "$log_summary" >/dev/null \
+    || fail "Log sampling is incomplete for $namespace"
   autoscaling="$(find "$FIXTURE_DIR/integrated/$namespace/resources/autoscaling" -name snapshot.json)"
   jq -e 'all(.resources[]; .status == "empty" or .status == "collected")' \
     "$autoscaling" >/dev/null || fail "Autoscaling inventory is incomplete for $namespace"
@@ -271,8 +303,8 @@ for namespace in app-a app-b; do
   jq -e '.sccs.items[0].runAsUser.type == "MustRunAsRange"' \
     "$FIXTURE_DIR/integrated/$security_cluster" >/dev/null || fail "Missing SCC inventory"
 done
-[[ "$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)" == 2 ]] \
-  || fail "Missing cluster-wide RBAC inventories"
+[[ "$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)" == 1 ]] \
+  || fail "Aggregated namespace collection must produce one cluster-wide RBAC inventory"
 for namespace in app-a app-b; do
   capacity="$(find "$FIXTURE_DIR/integrated/$namespace/resources/capacity" \
     -path '*/run-*/inventory.json' -print -quit)"
@@ -350,15 +382,20 @@ for namespace in app-g app-h; do
     "$FIXTURE_DIR/integrated/$security_cluster" >/dev/null || fail "Denied SCC must not be empty"
 done
 
+rbac_count_before="$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)"
 NO_RESOURCE_QUOTA=1 COLLECTION_PROGRESS_START=0 COLLECTION_PROGRESS_END=100 \
   bash "$FIXTURE_DIR/collectors/oc_collect_namespace.sh" \
   -n app-c > "$FIXTURE_DIR/no-quota.log" 2> "$FIXTURE_DIR/no-quota-errors" \
-  || fail "Failed TLS probes must not fail namespace collection"
+  || [[ "$?" -eq 2 ]] \
+  || fail "Failed TLS probes must return exit 2 from namespace collection"
 no_quota="$(find "$FIXTURE_DIR/integrated/app-c/resources/capacity" \
   -path '*/run-*/inventory.json' -print -quit)"
 [[ -n "$no_quota" ]] || fail "Missing inventory when no quota is configured"
 jq -e '.resource_quotas == {status: "not_configured", items: []}' "$no_quota" \
   >/dev/null || fail "Missing quota must be explicitly reported"
+rbac_count="$(find "$FIXTURE_DIR/integrated/_cluster/rbac" -name inventory.json | wc -l)"
+[[ "$rbac_count" -eq "$((rbac_count_before + 1))" ]] \
+  || fail "Isolated namespace collection must add cluster-wide RBAC evidence (before=$rbac_count_before, after=$rbac_count)"
 
 mkdir "$FIXTURE_DIR/evidence"
 printf '%s\n' '{"namespace":"app-a","evidence":[{"category":"pki","subject":"issuer","status":"passed","source":"operator","observed_at":"2026-01-02T03:04:05Z","details":{"operation":"revocation"},"references":[]}]}' \
@@ -372,7 +409,8 @@ grep -q 'Evidence file not found' "$FIXTURE_DIR/errors" || fail "Missing evidenc
 printf '{"namespace":"app-b","evidence":[]}\n' > "$FIXTURE_DIR/evidence/app-b.json"
 bash "$FIXTURE_DIR/collectors/oc_collect_all_namespaces.sh" \
   --namespaces "app-a app-b" --evidence-dir "$FIXTURE_DIR/evidence" > "$FIXTURE_DIR/log" \
-  || fail "Failed TLS probes must not fail collection with operator evidence"
+  || [[ "$?" -eq 2 ]] \
+  || fail "Failed TLS probes must return exit 2 with operator evidence"
 mapfile -t evidence_files < <(find "$FIXTURE_DIR/integrated/app-a/resources/quantum-metadata" -name evidence.json)
 jq -s -e 'any(.[]; any(.declared_evidence[]; .category == "pki" and .details.operation == "revocation"))' \
   "${evidence_files[@]}" >/dev/null || fail "Operator evidence was not passed through to the report"

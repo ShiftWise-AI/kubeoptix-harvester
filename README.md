@@ -37,6 +37,7 @@ The main runtime is a FastAPI service that exposes endpoints to trigger a collec
 - Enumerates namespaces and lists cluster resources.
 - Collects namespace-level resources and pod logs.
 - Records namespace ResourceQuota usage and limits, LimitRange defaults, and effective pod resource values.
+- Correlates PVCs with PV, StorageClass, CSI, attachment, topology, snapshot, and backup/recovery metadata without exporting sensitive volume handles or parameters.
 - Extracts certificate metadata from namespace Secrets, ConfigMaps, and Routes.
 - Collects TLS migration evidence and automatically probes Route TLS endpoints.
 - Removes common secret and sensitive data patterns from collected files.
@@ -102,7 +103,7 @@ kubeoptix-harvester/
 - `oc` authenticated to the target OpenShift/Kubernetes cluster.
 - Python 3 and Bash with standard shell utilities.
 - `jq`, `openssl` (1.1.1 or later), and `base64` for certificate metadata collection.
-- Read permissions for the selected namespaces, including ResourceQuotas, LimitRanges, Secrets, ConfigMaps, Routes, pods, and logs; worker-node collection also requires node read access.
+- Read permissions for the selected namespaces, including ResourceQuotas, LimitRanges, PVCs, Pods, Secrets, ConfigMaps, Routes, and logs; storage inventory also requires read access to PVs, StorageClasses, VolumeAttachments, CSI drivers, and optional snapshot/Velero APIs. Worker-node collection also requires node read access.
 - Helm 3 for chart installation; Podman or Docker is optional for building the container image.
 
 ## Quick Start
@@ -136,10 +137,13 @@ The main configurable values are exposed through Helm values and command options
 | `scalePolicy.maxReplicas` | `1` | Maximum replicas |
 | `podEnv.HOME` | `/tmp` | Writable home directory |
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path for CLI tooling |
+| `podEnv.configurationsServiceUrl` | `http://configurations-api:8000` | Base URL of the Configurations service |
+| `podEnv.configurationsSettingsTimeoutSeconds` | `5` | Timeout for `GET /system-settings` |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 | `--tail-lines` | `300` | Maximum log lines collected per pod |
 | `routeTLS.trustedCA.configMapName` | empty | Existing ConfigMap containing a trusted Route CA bundle |
 | `routeTLS.trustedCA.key` | `ca-bundle.crt` | ConfigMap key containing the PEM CA bundle |
+| `routeTLS.allowUnverifiedProbe` | `true` in example values | Allow an additional unverified handshake after certificate verification fails |
 
 Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.example.yaml) and the detailed [configuration reference](#configuration-reference) before deployment. The in-cluster service account uses a token to access the Kubernetes API; review RBAC permissions and grant only the access collection requires.
 
@@ -149,15 +153,49 @@ Review the chart's [`values.example.yaml`](helm/kubeoptix-harvester/values.examp
 
 `run-ocp.sh` performs three steps:
 
-1. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
-2. Collects the selected namespaces, capacity and autoscaling inventories, network isolation,
+1. Reads `GET /system-settings` once and captures the required boolean
+   `anonymizeApplicationLogs`. A failed or invalid request prevents collection.
+2. Collects YAML manifests for nodes labeled `node-role.kubernetes.io/worker`.
+3. Collects the selected namespaces, capacity and storage inventories, autoscaling, network isolation,
    security context and cluster-wide RBAC evidence, certificate metadata, and TLS migration evidence with
    `oc_collect_all_namespaces.sh`, including active Route probes.
-3. Removes YAML manifests with `kind: Secret` and redacts PEM private keys from collected artifacts.
+4. Removes YAML manifests with `kind: Secret`, redacts PEM private keys, and, only
+   when configured with `true`, anonymizes application `.log` files beneath
+   `apps/*/pod-logs` before releasing the artifacts.
 
 Cleanup runs before collection to remove sensitive artifacts left by earlier runs, and again before completion. If autoscaling, network, security context or RBAC evidence is incomplete, evidence is retained but the collection command returns a nonzero status. Failed TLS probes are retained as incomplete evidence and reported as warnings without failing the collection.
 
+The configuration is read again for the next collection. For direct local
+execution, set `CONFIGURATIONS_SERVICE_URL` to the service base URL, for example
+`http://localhost:8080`. Helm sets the in-cluster base URL with
+`podEnv.configurationsServiceUrl`. URLs must not contain credentials.
+
 When `--namespaces` is omitted, the collector uses the `default` namespace. Namespace arguments are passed as a space-separated string, for example `"app-a app-b"`.
+
+### Artifact scope policy
+
+The assessment input keeps the YAML manifests and pod logs consumed by the
+scanner, worker-node YAML, certificate evidence, quantum evidence, the current
+collection manifest, and explicit source statuses.
+
+The following namespace resource kinds are not collected because no current
+consumer or declared requirement has been confirmed:
+
+- `controllerrevisions.apps`
+- `ingresses.networking.k8s.io`
+- `buildconfigs.build.openshift.io`
+- `builds.build.openshift.io`
+- `imagestreams.image.openshift.io`
+- `imagestreamtags.image.openshift.io`
+- `imagetags.image.openshift.io`
+- `roles.authorization.openshift.io`
+- `rolebindings.authorization.openshift.io`
+
+`events.events.k8s.io` is excluded as a duplicate representation because
+`resources/events/` remains the canonical event source. Cluster and namespace
+specialized inventory files, package manifests, duplicate apps/resources
+representations, and old collection manifests are tracked by separate
+retention/deduplication work items before removal.
 
 ### Collection metadata
 
@@ -188,13 +226,48 @@ errors contain no server error details. Run status may be `incomplete` even
 when the legacy collection command exits successfully. An `oc` client version
 reported as `unknown` is recorded as null with
 `client_version_status: not_available`.
+The top-level `collection_status_reasons` field lists sanitized reasons for
+`incomplete` or `failed` runs, derived from the same execution's exit code,
+source journal and scope.
+Unavailable previous-container logs are recorded as `not_available` and make
+the run incomplete; existing current-container logs remain available.
 
-When a resource appears under both `apps/` and `resources/`, the manifest
-selects `apps/` first and records both paths and checksums, including whether
-their contents differ. The files are not removed. Only artifacts changed in
-the current run participate. Standalone artifact collectors also create a
-manifest in their output directory. Concurrent collection against the same
-output directory is not supported.
+When a resource appears under both `apps/` and `resources/`, byte-identical
+copies are deduplicated in the producer and the `resources/` copy is removed;
+the manifest records the selected `apps/` path. Objects with the same nominal
+identity but different contents remain at both paths and are reported as
+conflicts instead of being deduplicated. Legacy
+`resources/events.events.k8s.io/` data is removed; `resources/events/` remains
+the canonical event source. Only artifacts changed in the current run
+participate. Standalone artifact collectors also create a manifest in their
+output directory. Concurrent collection against the same output directory is
+not supported.
+
+### Collection input retention
+
+The assessment input PVC retains the current collection manifest and the
+run-scoped artifacts referenced by that manifest. A collection completion
+removes prior `_collection-metadata/run-*` manifests; it does not rewrite or
+remove the current manifest, source journal entries, source states or artifact
+provenance.
+
+Expired run snapshots under `run-*` directories are removed after
+`HARVESTER_RETENTION_HOURS`, defaulting to 24 hours. The current manifest and
+every current run directory referenced by it are protected. Cleanup is applied
+only after the collection subprocess finishes; it runs before the success
+result is reported and fails the collection if persisted artifacts cannot be
+cleaned safely.
+
+The reduction validation uses a fixed before/after fixture and the same
+producer deduplication and retention functions used by collection. It compares
+file counts, bytes and totals by category, identifies removed and preserved
+paths, and fails if any required artifact is lost or the fixture does not
+actually shrink.
+
+No separate audit-history destination is configured. Historical manifests and
+snapshots are therefore retained only in the input PVC according to this
+policy, not copied elsewhere. Audit requirements should be handled by an
+external archive outside `/app/data/assessment`.
 
 ### Direct Collection
 
@@ -234,6 +307,19 @@ from persisted Pod specs after admission. The report identifies namespaces
 without a ResourceQuota or LimitRange and records collection timestamps,
 resource versions, creation timestamps, and source resource kinds. A failed
 read is reported as an error rather than as an absent quota.
+
+### Namespace storage inventory
+
+Each namespace collection writes
+`<output_dir>/<namespace>/resources/storage/run-<unique-id>/inventory.json`.
+PVCs are correlated with PV claim references and report pending, bound, or
+mismatch states while preserving Kubernetes access modes. The inventory includes
+PV phase and capacity, related StorageClass and CSI driver metadata, attachment
+state, zone topology, pod-to-node observations, and available snapshot and
+Velero backup/restore metadata. Volume handles, CSI volume attributes, attachment
+details, snapshot handles, and StorageClass parameters are not exported.
+Usage, IOPS, latency, and throughput are marked unavailable because runtime
+storage metrics are not collected.
 
 ### Autoscaling and disruption inventory
 
@@ -436,7 +522,7 @@ python3 src/quantum_metadata.py -n app-a -o ./output --no-probe-routes
 
 When active, the collector connects from the
 collector's network to each TLS Route's configured host on port 443, with SNI,
-using the local OpenSSL client and trust store. It performs one handshake per Route
+using the local OpenSSL client and trust store. It first performs one handshake per Route
 with a 10-second timeout, validates the server hostname and certificate chain,
 and records the negotiated protocol, cipher and key exchange when available.
 The client version and failure status are recorded. Failed probes produce a
@@ -455,17 +541,44 @@ and directory for Route probes only;
 standalone collectors can set `HARVESTER_TLS_CA_FILE` to the bundle path.
 An absent configured file fails collection rather than disabling verification.
 Only trust independently verified CAs. Hostname checks and OpenSSL's security
-level remain enabled; an insecure certificate key must be replaced at its
-source, not accepted by the collector.
+level remain enabled for verified probes; an insecure certificate key must be
+replaced at its source.
 
-The versioned JSON (`schema_version: 3`) includes `namespace`, `collected_at`,
+The example Helm values enable `routeTLS.allowUnverifiedProbe=true` for test
+environments, adding a second
+handshake after certificate verification fails. Standalone collectors can set
+`HARVESTER_TLS_ALLOW_UNVERIFIED=true`. The certificate verification error is
+preserved. If the fallback handshake succeeds, its negotiated protocol, cipher,
+and key exchange are recorded on `tls_observation` with status `unverified`;
+detailed fallback output remains under
+`tls_observation.unverified_observation`. This is a collected observation, not
+an authenticated endpoint; it may reach a different backend. Verification
+errors such as a weak certificate key remain visible and are counted separately
+from failed probes in `tls_probe_summary`.
+Collected certificate metadata also reports public-key size and legacy findings
+when available; private keys are not retained. This mode does not lower
+OpenSSL's security level, so some weak configurations may still prevent a
+handshake. Set `routeTLS.allowUnverifiedProbe=false` outside authorized test
+environments.
+
+Certificate metadata and weak-key assessments remain in `certificate_evidence`
+even when a TLS handshake fails, so downstream consumers can assess the
+available certificates independently of the Route observation. A connection
+failure alone does not establish that a certificate is weak, and certificates
+cannot be attributed to a Route without supporting association evidence.
+
+The versioned JSON (`schema_version: 4`) includes `namespace`, `collected_at`,
 `routes`, `pods`, `certificate_evidence`, `tls_client`, `tls_probe_summary`,
 `declared_evidence`, and `declared_evidence_coverage`. A summary status of
-`completed` means only that the attempted handshakes verified; it does not
-mean quantum readiness. `no_tls_routes` and `disabled` are distinct from
-completed probes. The main namespace collector populates certificate evidence
-from its own run; standalone collection reports it as `not_collected` unless
-given `--certificates-run <run-directory>`.
+`completed` means each attempted handshake completed, either with certificate
+verification (`verified`) or via the explicitly enabled unverified fallback
+(`unverified`); it does not mean quantum readiness. `failed` counts handshakes
+that could not be collected, while `unverified` keeps certificate validation
+findings visible without treating a successful handshake as a collection failure.
+`no_tls_routes` and `disabled` are distinct from completed probes. The main
+namespace collector populates certificate evidence from its own run; standalone
+collection reports it as `not_collected` unless given
+`--certificates-run <run-directory>`.
 
 The `readiness_summary` reports coverage for four required validation
 categories: `clients`, `servers`, `tls_libraries`, and `pki`. Its percentage
@@ -637,14 +750,21 @@ The job runs in the background and returns:
 ```
 
 An empty namespace string returns `400`. Only one collection can run at a time; a second request returns `409`.
+Configurations service unavailability, timeout, HTTP `404`, or another request
+failure returns `503` with `detail.code` `SETTINGS_UNAVAILABLE`; missing, invalid,
+or non-boolean `anonymizeApplicationLogs` returns `503` with
+`detail.code` `SETTINGS_INVALID`. No collection task is started in either case.
 
 ### Read progress
 
 ```bash
 curl http://localhost:8000/collect/status
+curl http://localhost:8000/collect/status/details
 ```
 
-The response is a JSON integer from `0` to `100`. Progress is process-local and is reset when the API process restarts; it is not persisted.
+The response is a JSON integer from `0` to `100`. While a collection is
+running, progress remains at most `99`; `100` is set only after final processing
+succeeds. Collection failure never reports `100`.
 
 ### Inspect and delete collected files
 
@@ -653,7 +773,16 @@ curl http://localhost:8000/assessment
 curl -X DELETE http://localhost:8000/assessment
 ```
 
-`GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment` and returns `404` before that directory exists. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
+`GET /assessment` returns a recursive JSON tree rooted at `/app/data/assessment`, returns `404` before that directory exists, and returns `409` while collection is running. `DELETE /assessment` removes every direct child of the directory, including namespace and `worknodes` directories.
+
+If anonymization fails or a guarded collection is interrupted, listing and
+downloading are blocked with `503` until a successful anonymized retry or an
+explicit `DELETE /assessment`. The persistent guard survives API restarts and
+never exposes the original log bytes.
+
+`GET /collect/status/details` returns `state` (`idle`, `running`, `completed`, or
+`failed`), `progress` (0–100), and `error` (`null` or an object with `code` and
+`message`). The existing `/collect/status` endpoint continues to return an integer.
 
 ### Download collected files
 
@@ -702,16 +831,50 @@ The health endpoint works from a repository checkout. Collection endpoints invok
 
 ### Sanitization and Data Handling
 
-Secret-manifest removal, private-key redaction, and value anonymization are separate operations:
+Secret-manifest removal, private-key redaction, and application-log
+anonymization are separate operations:
 
-- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`, redacts PEM private-key blocks, and removes files when a key cannot be redacted. `--dry-run` reports matches without changing them.
-- `src/anonymization.py` is not called automatically by `run-ocp.sh` or the API. Run it manually against a copied or reviewed directory:
+- `oc_remove_secret_manifests.sh` removes YAML files whose `kind` is `Secret`,
+  redacts PEM private-key blocks, and removes files when a key cannot be redacted.
+  `--dry-run` reports private-key and Secret matches without changing files.
+- `src/anonymization.py --logs-only` processes only application `.log` files
+  under `apps/*/pod-logs`. It uses atomic replacements, creates no backups, and
+  marks the assessment as blocked if processing fails.
+- `src/anonymization.py` can still be run manually for a copied or reviewed
+  directory. Manual directory processing supports optional backups and does not
+  change YAML or JSON files:
 
 ```bash
 python3 src/anonymization.py /app/data/assessment --backup
+python3 src/anonymization.py --logs-only /app/data/assessment
 ```
 
-The anonymizer applies regular expressions for identifiers and contact data, tokens and API keys, certificates and private keys, and common infrastructure or banking fields. `--backup` creates a `.bak` file before each modified file. Regex-based masking is not a guarantee that all sensitive data has been removed.
+When `anonymizeApplicationLogs` is `false`, collection does not run this
+application-log anonymization pass. Independent Secret removal and PEM
+private-key redaction remain active. The anonymizer applies regular expressions
+for identifiers and contact data, tokens and API keys, certificates and private
+keys, and common infrastructure or banking fields. Regex-based masking is not a
+guarantee that all sensitive data has been removed.
+
+### External AI Artifact Boundary
+
+Harvester does not read cloud-provider credentials, acquire provider/API keys,
+contact LLM or inference APIs, or require any provider network access.
+Collection remains usable independently of external analysis. Sanitized
+manifests, metadata, certificate evidence and sampled pod logs are files
+written to the assessment storage boundary; `KubeOptix Analyzer` must perform
+its own final data-minimization review and obtain explicit, user-visible
+authorization before transmitting artifacts to a selected external provider.
+Provider selection and outbound inference are outside the Harvester process.
+
+The supported sanitizers cover Secret manifests, PEM private keys, common
+provider-key formats, bearer/JWT values, log credential fields, and selected
+PII patterns. They are deterministic cleanup aids, not a disclosure guarantee.
+Known blind spots include custom secret names, organization-specific identifiers,
+unlabelled credentials, unknown key formats, encoded or compressed values,
+free-text secrets, and PII that does not match a configured pattern. Review
+artifacts with the anonymizer and organizational controls before external
+transmission.
 
 ### OpenShift Deployment
 
@@ -755,6 +918,8 @@ Useful environment variables are `RELEASE`, `NS`, `CHART_PATH`, `WAIT_TIMEOUT`, 
 | `scalePolicy.maxReplicas` | `1` | Maximum replicas configured by the chart policy |
 | `podEnv.HOME` | `/tmp` | Writable home directory in the container |
 | `podEnv.KUBECONFIG` | `/tmp/.kube/config` | Kubeconfig path used by CLI tooling |
+| `podEnv.configurationsServiceUrl` | `http://configurations-api:8000` | In-cluster Configurations service base URL |
+| `podEnv.configurationsSettingsTimeoutSeconds` | `5` | `GET /system-settings` timeout |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 | `--tail-lines` | `300` | Maximum pod log lines per pod |
 
@@ -765,6 +930,13 @@ The service-account token is used by the example startup script to run `oc login
 - `oc whoami` fails: authenticate to the intended cluster and verify the current context.
 - Permission errors during collection: grant the service account read access to the required resources and logs; worker-node collection additionally requires node read access.
 - `POST /collect` returns `409`: another collection is running; poll `/collect/status` until it finishes.
+- `POST /collect` returns `503/SETTINGS_UNAVAILABLE`: verify the Configurations
+  service and `/system-settings` endpoint.
+- `POST /collect` returns `503/SETTINGS_INVALID`: verify that
+  `anonymizeApplicationLogs` is present and is a JSON boolean.
+- `/assessment` or `/assessment/download` returns `503` with an anonymization
+  or interruption error: rerun with anonymization enabled or use
+  `DELETE /assessment` to perform explicit cleanup.
 - `GET /assessment` returns `404`: no collection has created `/app/data/assessment` yet.
 - The API reports `run-ocp.sh not found`: the service is running outside the expected `/app` image layout; use the container image or run the wrapper directly from the checkout.
 - Use `run-ocp.sh` for direct collection. `run.sh` is a legacy wrapper and currently references `VENV_DIR` while its declaration is disabled.

@@ -41,6 +41,16 @@ spec:
               value: {{ .Values.podEnv.KUBECONFIG | quote }}
             - name: TZ
               value: {{ .Values.podEnv.TZ | quote }}
+            - name: HARVESTER_RETENTION_HOURS
+              value: {{ .Values.podEnv.artifactRetentionHours | default 24 | quote }}
+            - name: CONFIGURATIONS_SERVICE_URL
+              value: {{ .Values.podEnv.configurationsServiceUrl | default "http://configurations-api:8000" | quote }}
+            - name: CONFIGURATIONS_SETTINGS_TIMEOUT_SECONDS
+              value: {{ .Values.podEnv.configurationsSettingsTimeoutSeconds | default 5 | quote }}
+            {{- if $routeTLS.allowUnverifiedProbe }}
+            - name: HARVESTER_TLS_ALLOW_UNVERIFIED
+              value: "true"
+            {{- end }}
             {{- if $trustedCA.configMapName }}
             - name: HARVESTER_TLS_CA_FILE
               value: /etc/kubeoptix/route-ca/ca-bundle.crt

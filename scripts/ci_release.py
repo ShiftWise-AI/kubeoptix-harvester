@@ -54,6 +54,21 @@ def next_version(released):
     return f"{major}.{minor}.{patch + 1}"
 
 
+def operator_image(original, reference):
+    pattern = re.compile(
+        r'^([ \t]*HarvesterImage:[ \t]*)'
+        r'registryImage\(constants\.HarvesterName\)(,[ \t]*)$',
+        re.MULTILINE,
+    )
+    updated, replacements = pattern.subn(
+        lambda match: f'{match.group(1)}"{reference}"{match.group(2)}',
+        original,
+    )
+    if replacements != 1:
+        raise ValueError("Expected one HarvesterImage operator contract")
+    return updated
+
+
 def verify_source(source):
     if not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ValueError("Expected full source commit SHA")

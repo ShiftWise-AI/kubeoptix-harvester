@@ -65,8 +65,13 @@ podEnv:
   HOME: /tmp
   KUBECONFIG: /tmp/.kube/config
   TZ: "America/Sao_Paulo"
+  artifactRetentionHours: 24
+  # If omitted, the chart uses the configurations-api Service on port 8000.
+  configurationsServiceUrl: http://configurations-api:8000
+  configurationsSettingsTimeoutSeconds: 5
 
 routeTLS:
+  allowUnverifiedProbe: true
   trustedCA:
     configMapName: ""
     key: "ca-bundle.crt"
